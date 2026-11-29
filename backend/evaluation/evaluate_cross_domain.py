@@ -282,8 +282,14 @@ def load_model_for_eval(
     device_obj = torch.device(device if torch.cuda.is_available() and "cuda" in device else "cpu")
 
     target_ckpt = None
-    if checkpoint_path and os.path.exists(checkpoint_path):
-        target_ckpt = checkpoint_path
+    if checkpoint_path:
+        if os.path.exists(checkpoint_path):
+            target_ckpt = checkpoint_path
+        else:
+            raise FileNotFoundError(
+                f"Không tìm thấy checkpoint được chỉ định: {checkpoint_path}. "
+                "Vui lòng kiểm tra quá trình huấn luyện trước khi đánh giá."
+            )
     else:
         candidates = [
             os.path.join(WEIGHTS_DIR, "lora_best.pth"),

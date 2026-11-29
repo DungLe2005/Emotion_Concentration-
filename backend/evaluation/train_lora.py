@@ -659,6 +659,7 @@ def run_training(args):
                         os.path.join(args.resume_dir, "lora_best.pth"),
                     ]
                 )
+            is_custom_save_dir = os.path.abspath(args.save_dir) != os.path.abspath(WEIGHTS_DIR)
             resume_candidates.extend(
                 [
                     os.path.join(args.save_dir, "lora_last.pth"),
@@ -671,12 +672,17 @@ def run_training(args):
                         f"/content/drive/MyDrive/edufocus_weights_{args.dataset.lower()}",
                         "lora_best.pth",
                     ),
-                    os.path.join(WEIGHTS_DIR, "lora_last.pth"),
-                    os.path.join(WEIGHTS_DIR, "lora_best.pth"),
-                    os.path.join(BACKEND_DIR, "..", "resume", "lora_last.pth"),
-                    os.path.join(BACKEND_DIR, "..", "resume", "lora_best.pth"),
                 ]
             )
+            if not is_custom_save_dir:
+                resume_candidates.extend(
+                    [
+                        os.path.join(WEIGHTS_DIR, "lora_last.pth"),
+                        os.path.join(WEIGHTS_DIR, "lora_best.pth"),
+                        os.path.join(BACKEND_DIR, "..", "resume", "lora_last.pth"),
+                        os.path.join(BACKEND_DIR, "..", "resume", "lora_best.pth"),
+                    ]
+                )
 
         found_ckpt = None
         for p in resume_candidates:
@@ -688,69 +694,82 @@ def run_training(args):
             print(f"\n🔄 Tiến hành Resume từ Checkpoint: {found_ckpt}")
             try:
                 ckpt = torch.load(found_ckpt, map_location=device, weights_only=False)
-                if "lora_state_dict" in ckpt:
+                ckpt_n_cls = ckpt.get("num_classes")
+                if ckpt_n_cls is None and "head" in ckpt and "fc3.weight" in ckpt["head"]:
+                    ckpt_n_cls = int(ckpt["head"]["fc3.weight"].shape[0])
+                ckpt_ds = ckpt.get("dataset")
+                if (ckpt_n_cls is not None and ckpt_n_cls != num_classes) or (
+                    ckpt_ds is not None and ckpt_ds.lower() != args.dataset.lower()
+                ):
+                    print(
+                        f"  ⚠️ Checkpoint không tương thích (dataset={ckpt_ds}, num_classes={ckpt_n_cls} != {args.dataset}/{num_classes}). Bỏ qua resume và huấn luyện mới từ Epoch 1!"
+                    )
+                    ckpt = None
+
+                if ckpt is not None and "lora_state_dict" in ckpt:
                     load_lora_state_dict(model.clip, ckpt["lora_state_dict"])
                     print("  ✅ Đã phục hồi LoRA weights.")
-                elif "model_state_dict" in ckpt:
+                elif ckpt is not None and "model_state_dict" in ckpt:
                     print(
                         "  ⚠️ Cảnh báo: Checkpoint chứa 'model_state_dict' (phiên bản cũ sequential unfreeze), không phải LoRA!"
                     )
 
-                if "visual_proj" in ckpt:
-                    try:
-                        model.visual_proj.load_state_dict(ckpt["visual_proj"])
-                        print("  ✅ Đã phục hồi VisualProjection.")
-                    except Exception as e:
-                        print(f"  ⚠️ Không thể nạp VisualProjection ({e})")
-                if "facial_cross_attn" in ckpt:
-                    try:
-                        model.facial_cross_attn.load_state_dict(
-                            ckpt["facial_cross_attn"]
-                        )
-                        print("  ✅ Đã phục hồi FacialQueryCrossAttention.")
-                    except Exception as e:
-                        print(
-                            f"  ⚠️ Checkpoint có kích thước FacialCrossAttn cũ không khớp kiến trúc 128D ({e})"
-                        )
-                if "head" in ckpt:
-                    try:
-                        model.head.load_state_dict(ckpt["head"])
-                        print("  ✅ Đã phục hồi EmotionMLP Head.")
-                    except Exception as e:
-                        print(
-                            f"  ⚠️ Checkpoint có kích thước Head cũ không khớp kiến trúc 647D ({e})"
-                        )
-                if "optimizer" in ckpt:
-                    try:
-                        optimizer.load_state_dict(ckpt["optimizer"])
-                        print("  ✅ Đã phục hồi Optimizer state.")
-                    except Exception as opt_e:
-                        print(f"  ⚠️ Bỏ qua nạp Optimizer state ({opt_e})")
-                if "scheduler" in ckpt and ckpt["scheduler"]:
-                    try:
-                        scheduler.load_state_dict(ckpt["scheduler"])
-                        print("  ✅ Đã phục hồi LR Scheduler state.")
-                    except Exception:
-                        pass
-                if "scaler" in ckpt and ckpt["scaler"] and scaler is not None:
-                    try:
-                        scaler.load_state_dict(ckpt["scaler"])
-                        print("  ✅ Đã phục hồi GradScaler FP16 state.")
-                    except Exception:
-                        pass
+                if ckpt is not None:
+                    if "visual_proj" in ckpt:
+                        try:
+                            model.visual_proj.load_state_dict(ckpt["visual_proj"])
+                            print("  ✅ Đã phục hồi VisualProjection.")
+                        except Exception as e:
+                            print(f"  ⚠️ Không thể nạp VisualProjection ({e})")
+                    if "facial_cross_attn" in ckpt:
+                        try:
+                            model.facial_cross_attn.load_state_dict(
+                                ckpt["facial_cross_attn"]
+                            )
+                            print("  ✅ Đã phục hồi FacialQueryCrossAttention.")
+                        except Exception as e:
+                            print(
+                                f"  ⚠️ Checkpoint có kích thước FacialCrossAttn cũ không khớp kiến trúc 128D ({e})"
+                            )
+                    if "head" in ckpt:
+                        try:
+                            model.head.load_state_dict(ckpt["head"])
+                            print("  ✅ Đã phục hồi EmotionMLP Head.")
+                        except Exception as e:
+                            print(
+                                f"  ⚠️ Checkpoint có kích thước Head cũ không khớp ({e})"
+                            )
+                    if "optimizer" in ckpt:
+                        try:
+                            optimizer.load_state_dict(ckpt["optimizer"])
+                            print("  ✅ Đã phục hồi Optimizer state.")
+                        except Exception as opt_e:
+                            print(f"  ⚠️ Bỏ qua nạp Optimizer state ({opt_e})")
+                    if "scheduler" in ckpt and ckpt["scheduler"]:
+                        try:
+                            scheduler.load_state_dict(ckpt["scheduler"])
+                            print("  ✅ Đã phục hồi LR Scheduler state.")
+                        except Exception:
+                            pass
+                    if "scaler" in ckpt and ckpt["scaler"] and scaler is not None:
+                        try:
+                            scaler.load_state_dict(ckpt["scaler"])
+                            print("  ✅ Đã phục hồi GradScaler FP16 state.")
+                        except Exception:
+                            pass
 
-                saved_step = int(ckpt.get("step_in_epoch", 0))
-                if saved_step > 0:
-                    start_epoch = ckpt.get("epoch", 1)
-                    start_step = saved_step
-                else:
-                    start_epoch = ckpt.get("epoch", 0) + 1
-                    start_step = 0
-                best_val_f1 = ckpt.get("best_val_f1", ckpt.get("val_f1", 0.0))
-                patience_counter = ckpt.get("patience_counter", 0)
-                print(
-                    f"  🎉 Nạp thành công! Tiếp tục từ Epoch {start_epoch} (Step {start_step}), Best Val F1 hiện tại: {best_val_f1:.4f}"
-                )
+                    saved_step = int(ckpt.get("step_in_epoch", 0))
+                    if saved_step > 0:
+                        start_epoch = ckpt.get("epoch", 1)
+                        start_step = saved_step
+                    else:
+                        start_epoch = ckpt.get("epoch", 0) + 1
+                        start_step = 0
+                    best_val_f1 = ckpt.get("best_val_f1", ckpt.get("val_f1", 0.0))
+                    patience_counter = ckpt.get("patience_counter", 0)
+                    print(
+                        f"  🎉 Nạp thành công! Tiếp tục từ Epoch {start_epoch} (Step {start_step}), Best Val F1 hiện tại: {best_val_f1:.4f}"
+                    )
             except Exception as e:
                 print(f"  ❌ Lỗi khi nạp checkpoint {found_ckpt}: {e}")
                 print("  ⚠️ Bắt đầu huấn luyện từ Epoch 1.")
@@ -775,8 +794,11 @@ def run_training(args):
         os.makedirs(drive_sync_dir, exist_ok=True)
         print(f"  ☁️ Đã bật đồng bộ checkpoint tự động lên Google Drive: {drive_sync_dir}")
 
+    is_custom_save_dir = os.path.abspath(args.save_dir) != os.path.abspath(WEIGHTS_DIR)
+
     def _build_ckpt(ep: int, step_ep: int, v_f1: float, v_acc: float) -> Dict:
         return {
+            "dataset": args.dataset.lower(),
             "epoch": ep,
             "step_in_epoch": step_ep,
             "num_classes": num_classes,
@@ -797,8 +819,9 @@ def run_training(args):
 
     def _save_last_checkpoint(ckpt_obj: Dict):
         safe_torch_save(ckpt_obj, os.path.join(args.save_dir, "lora_last.pth"))
-        safe_torch_save(ckpt_obj, os.path.join(WEIGHTS_DIR, "lora_last.pth"))
-        safe_torch_save(ckpt_obj, os.path.join(resume_root_dir, "lora_last.pth"))
+        if not is_custom_save_dir:
+            safe_torch_save(ckpt_obj, os.path.join(WEIGHTS_DIR, "lora_last.pth"))
+            safe_torch_save(ckpt_obj, os.path.join(resume_root_dir, "lora_last.pth"))
         if drive_sync_dir:
             try:
                 import shutil
@@ -931,28 +954,35 @@ def run_training(args):
             )
 
             # 1. Lưu checkpoint lora_best.pth
-            safe_torch_save(checkpoint_data, os.path.join(WEIGHTS_DIR, "lora_best.pth"))
             safe_torch_save(
                 checkpoint_data, os.path.join(args.save_dir, "lora_best.pth")
             )
-            safe_torch_save(
-                checkpoint_data, os.path.join(resume_root_dir, "lora_best.pth")
-            )
-            if os.path.exists(drive_sync_dir):
+            if not is_custom_save_dir:
+                safe_torch_save(checkpoint_data, os.path.join(WEIGHTS_DIR, "lora_best.pth"))
+                safe_torch_save(
+                    checkpoint_data, os.path.join(resume_root_dir, "lora_best.pth")
+                )
+            if drive_sync_dir and os.path.exists(drive_sync_dir):
                 try:
                     import shutil
 
                     shutil.copy2(
-                        os.path.join(WEIGHTS_DIR, "lora_best.pth"),
+                        os.path.join(args.save_dir, "lora_best.pth"),
                         os.path.join(drive_sync_dir, "lora_best.pth"),
                     )
                 except Exception:
                     pass
 
-            # 2. Lưu module con vào thư mục weights tập trung (và save_dir / models để tương thích ngược)
+            # 2. Lưu module con vào save_dir (nếu dùng save_dir mặc định thì đồng bộ thêm sang models/backend)
             models_dir = os.path.join(BACKEND_DIR, "models")
             os.makedirs(models_dir, exist_ok=True)
-            sub_target_dirs = list({os.path.abspath(d): d for d in [WEIGHTS_DIR, models_dir, args.save_dir]}.values())
+            if is_custom_save_dir:
+                sub_target_dirs = [args.save_dir]
+                head_target_dirs = [args.save_dir]
+            else:
+                sub_target_dirs = list({os.path.abspath(d): d for d in [WEIGHTS_DIR, models_dir, args.save_dir]}.values())
+                head_target_dirs = list({os.path.abspath(d): d for d in [WEIGHTS_DIR, BACKEND_DIR, args.save_dir]}.values())
+
             for target_dir in sub_target_dirs:
                 safe_torch_save(
                     model.visual_proj.state_dict(),
@@ -964,7 +994,6 @@ def run_training(args):
                 )
 
             # Lưu trọng số Baseline EmotionMLP
-            head_target_dirs = list({os.path.abspath(d): d for d in [WEIGHTS_DIR, BACKEND_DIR, args.save_dir]}.values())
             for target_dir in head_target_dirs:
                 safe_torch_save(
                     model.head.state_dict(),
