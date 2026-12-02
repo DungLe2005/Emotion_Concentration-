@@ -1,5 +1,5 @@
 """
-EduFocus AI — Huấn Luyện & Đánh Giá Mô Hình Baseline EmotionMLP
+Huấn Luyện & Đánh Giá Mô Hình Baseline EmotionMLP
 Sử dụng thuần 1 mình Baseline EmotionMLP trên không gian 647D toàn phần (512D Visual + 7D Text + 128D Facial Cross-Attention).
 Đã được chứng minh thực nghiệm đạt 86.99% Acc / 79.11% F1 trên RAF-DB (với 544D ViT-B/32), vượt trội hơn Residual MLP.
 """

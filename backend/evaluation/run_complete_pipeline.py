@@ -49,7 +49,7 @@ def run_step(step_name: str, cmd_list: list):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Quy trình Hoàn Thiện Multimodal End-to-End (EduFocus AI)"
+        description="Quy trình Hoàn Thiện Multimodal End-to-End"
     )
     parser.add_argument(
         "--dataset",
@@ -168,7 +168,7 @@ def main():
 
     python_exe = sys.executable
 
-    print("      EDUFOCUS AI - QUY TRÌNH NÂNG CẤP ĐỘ CHÍNH XÁC TOÀN DIỆN")
+    print("      QUY TRÌNH NÂNG CẤP ĐỘ CHÍNH XÁC TOÀN DIỆN")
     print("      (CLIP LoRA Fine-Tuning -> 647D Feature Extraction -> Baseline EmotionMLP Classifier)")
     print(f"  - Dataset Mục Tiêu: {args.dataset}")
     print(f"  - Tổng Epochs Huấn Luyện: {args.epochs}")

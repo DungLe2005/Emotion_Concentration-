@@ -1,6 +1,6 @@
 """
 ================================================================================
-EduFocus AI - Model Complexity, Parameters & FLOPs Profiler (v2.0)
+Model Complexity, Parameters & FLOPs Profiler (v2.0)
 ================================================================================
 Công cụ đo đạc & phân tích minh bạch chuẩn quốc tế:
 1. Thống kê phân rã tham số (Parameter Decomposition) phân cấp & đối chiếu kiểm toán:
@@ -488,7 +488,7 @@ class ModelProfiler:
             {"method": "ViT-B/16 (Dosovitskiy et al.)", "macs_g": 17.6, "reported_label": "17.6 GFLOPs (= 17.6 GMACs)", "params_m": 86.6, "paper": "ICLR 2021"},
             {"method": "POSTER++ (Mao et al.)", "macs_g": 8.4, "reported_label": "8.4 GFLOPs (= 8.4 GMACs)", "params_m": 43.7, "paper": "CVPR 2023 / arxiv:2301.12149"},
             {"method": "TransFER (Xue et al.)", "macs_g": 16.9, "reported_label": "16.9 GFLOPs (= 16.9 GMACs)", "params_m": 65.2, "paper": "ACM MM 2021"},
-            {"method": "EduFocus AI (ViT-B/16 + LoRA + FCA)", "macs_g": flops_data.get("torch_flop_counter", {}).get("g_macs", 18.68), "reported_label": "18.68 GMACs (= 37.35 GFLOPs)", "params_m": 102.16, "paper": "Đồ án EduFocus AI"},
+            {"method": "(ViT-B/16 + LoRA + FCA)", "macs_g": flops_data.get("torch_flop_counter", {}).get("g_macs", 18.68), "reported_label": "18.68 GMACs (= 37.35 GFLOPs)", "params_m": 102.16, "paper": "Đồ án"},
         ]
         flops_data["sota_macs_comparison"] = sota_comparison
         return flops_data
@@ -826,7 +826,7 @@ class ModelProfiler:
         meta = report["model_metadata"]
 
         md = f"""# 🔬 Báo Cáo Minh Bạch Về Tham Số, Độ Phức Tạp FLOPs/MACs & Hiệu Năng Thực Tế (v2.0)
-> **Hệ thống:** EduFocus AI  
+> **Hệ thống:** 
 > **Backbone:** {meta['clip_variant']}  
 > **Thiết bị:** {meta['gpu_name']} ({meta['device']}, PyTorch {meta['torch_version']})  
 > **Thời gian đo đạc:** {meta['timestamp']}  
@@ -897,7 +897,7 @@ Nhằm tối ưu hóa triệt để tài nguyên cho thiết bị biên (Edge De
 
         md += f"""
 > **Kết Luận Đối Chiếu:**
-> - Khi so sánh trên cùng quy ước quốc tế (**G-MACs**), EduFocus AI ({f.get('torch_flop_counter', {}).get('g_macs', 18.68)} G-MACs) chỉ chênh lệch khoảng **2.2 lần** so với POSTER++ (8.4 G-MACs). Đây là sự đánh đổi hoàn toàn hợp lý để đổi lấy khả năng biểu diễn khái quát đa mô thức của Vision Transformer toàn phần (ViT-B/16) so với backbone chuyên biệt hẹp.
+> - Khi so sánh trên cùng quy ước quốc tế (**G-MACs**), ({f.get('torch_flop_counter', {}).get('g_macs', 18.68)} G-MACs) chỉ chênh lệch khoảng **2.2 lần** so với POSTER++ (8.4 G-MACs). Đây là sự đánh đổi hoàn toàn hợp lý để đổi lấy khả năng biểu diễn khái quát đa mô thức của Vision Transformer toàn phần (ViT-B/16) so với backbone chuyên biệt hẹp.
 
 ---
 
@@ -945,7 +945,7 @@ Nhằm tối ưu hóa triệt để tài nguyên cho thiết bị biên (Edge De
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="EduFocus AI - Model Complexity Profiler v2.0")
+    parser = argparse.ArgumentParser(description="Model Complexity Profiler v2.0")
     parser.add_argument("--clip_variant", type=str, default="auto", help="Biến thể CLIP: ViT-B/16, ViT-B/32, hoặc auto")
     parser.add_argument("--device", type=str, default=None, help="cuda hoặc cpu (mặc định: auto)")
     args = parser.parse_args()

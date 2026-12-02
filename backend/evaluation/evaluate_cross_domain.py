@@ -2,7 +2,7 @@
 Quy trình Đánh Giá Khả Năng Tổng Quát Hóa Đổi Miền (Zero-Shot Cross-Domain Evaluation)
 Tuân thủ nghiêm ngặt Giao thức Chuẩn Quốc tế GFER (ECCV 2024, Table 1 - arXiv:2408.10614)
 
-Đối chiếu mô hình EduFocus AI (CLIP ViT-B/16 + LoRA + Facial Cross-Attention):
+Đối chiếu mô hình (CLIP ViT-B/16 + LoRA + Facial Cross-Attention):
 - In-Domain: RAF-DB Test Set (3,068 ảnh)
 - Cross-Domain 1: FERPlus Test Set (arnabkumarroy02/ferplus: ~3,579 ảnh Test)
 - Cross-Domain 2: AffectNet-7 Validation Set (lintongdai/affectnet7: ~3,500 ảnh Val)
@@ -277,8 +277,9 @@ def load_model_for_eval(
     checkpoint_path: Optional[str] = None,
     clip_variant: str = "ViT-B/16",
     device: str = "cuda",
+    dataset_hint: Optional[str] = None,
 ) -> Tuple[nn.Module, Dict]:
-    """Nạp mô hình EduFocus AI hoàn chỉnh phục vụ đánh giá."""
+    """Nạp mô hình hoàn chỉnh phục vụ đánh giá."""
     device_obj = torch.device(device if torch.cuda.is_available() and "cuda" in device else "cpu")
 
     target_ckpt = None
@@ -286,10 +287,28 @@ def load_model_for_eval(
         if os.path.exists(checkpoint_path):
             target_ckpt = checkpoint_path
         else:
-            raise FileNotFoundError(
-                f"Không tìm thấy checkpoint được chỉ định: {checkpoint_path}. "
-                "Vui lòng kiểm tra quá trình huấn luyện trước khi đánh giá."
-            )
+            ckpt_dir = os.path.dirname(checkpoint_path)
+            ckpt_name = os.path.basename(checkpoint_path)
+            alt_candidates = [
+                os.path.join(ckpt_dir, "lora_last.pth"),
+            ]
+            if dataset_hint and dataset_hint != "all":
+                drive_dir = f"/content/drive/MyDrive/edufocus_weights_{dataset_hint.lower()}"
+                alt_candidates.extend([
+                    os.path.join(drive_dir, ckpt_name),
+                    os.path.join(drive_dir, "lora_last.pth"),
+                ])
+            for alt in alt_candidates:
+                if alt and os.path.exists(alt):
+                    print(f"⚠️ Không thấy '{checkpoint_path}', dùng bản thay thế cùng dataset: {alt}")
+                    target_ckpt = alt
+                    break
+            if not target_ckpt:
+                raise FileNotFoundError(
+                    f"Không tìm thấy checkpoint được chỉ định: {checkpoint_path} "
+                    "(cũng chưa có lora_last.pth cục bộ hoặc trên Google Drive). "
+                    "Hãy kiểm tra log huấn luyện phía trên xem train_lora.py có báo lỗi gì không."
+                )
     else:
         candidates = [
             os.path.join(WEIGHTS_DIR, "lora_best.pth"),
@@ -488,7 +507,7 @@ def generate_markdown_report(
     avg_str = f"{avg_cross:.2f}%" if avg_cross > 0 else "N/A"
 
     lines.append(
-        f"| **EduFocus AI (Của bạn)** | **2026** | **{raf_acc:.2f}%** | **{fer_str}** | **{d_fer_str}** | **{aff_str}** | **{d_aff_str}** | **{avg_str}** |"
+        f"| **(Của bạn)** | **2026** | **{raf_acc:.2f}%** | **{fer_str}** | **{d_fer_str}** | **{aff_str}** | **{d_aff_str}** | **{avg_str}** |"
     )
 
     lines.extend([
@@ -527,7 +546,7 @@ def generate_markdown_report(
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Đánh giá khả năng tổng quát hóa đổi miền (Zero-Shot Cross-Domain Evaluation) - EduFocus AI"
+        description="Đánh giá khả năng tổng quát hóa đổi miền (Zero-Shot Cross-Domain Evaluation)"
     )
     parser.add_argument(
         "--checkpoint",
@@ -603,6 +622,7 @@ def main():
         checkpoint_path=args.checkpoint,
         clip_variant=args.clip_variant,
         device=args.device,
+        dataset_hint=args.dataset,
     )
 
     eval_targets = []
@@ -731,7 +751,7 @@ def main():
     for m_name, d in GFER_SOTA_BASELINES.items():
         print(f"{m_name:<28} | {d['conference']:<10} | {d['rafdb']:<9.2f}% | {d['ferplus']:<9.2f}% | {(d['ferplus']-d['rafdb']):<+9.2f}% | {d['affectnet']:<9.2f}% | {(d['affectnet']-d['rafdb']):<+9.2f}%")
     print("-" * 105)
-    print(f"{'EduFocus AI (Của bạn)':<28} | {'2026':<10} | {raf_acc:<9.2f}% | {fer_acc:<9.2f}% | {d_fer:<+9.2f}% | {aff_acc:<9.2f}% | {d_aff:<+9.2f}%")
+    print(f"{'(Của bạn)':<28} | {'2026':<10} | {raf_acc:<9.2f}% | {fer_acc:<9.2f}% | {d_fer:<+9.2f}% | {aff_acc:<9.2f}% | {d_aff:<+9.2f}%")
     print("=" * 105 + "\n")
 
 

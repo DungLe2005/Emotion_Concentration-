@@ -5,14 +5,16 @@ from typing import Dict, List, Any, Optional
 
 EMOTION_KEYS = ["neutral", "happy", "surprise", "sad", "fear", "angry", "disgust"]
 
+# Trọng số 7 cảm xúc theo Sharma et al. (2019):
+# "Student Engagement Detection Using Emotion Analysis, Eye Tracking and Head Movement with Machine Learning"
 DEFAULT_WEIGHTS = {
-    "neutral": 0.30,
-    "happy": 0.10,
-    "surprise": 0.15,
-    "sad": -0.05,
-    "fear": -0.20,
-    "angry": -0.10,
-    "disgust": -0.05,
+    "neutral": 0.90,
+    "happy": 0.60,
+    "surprise": 0.60,
+    "sad": 0.30,
+    "fear": 0.30,
+    "angry": 0.25,
+    "disgust": 0.20,
 }
 
 # ============================================================================
@@ -119,7 +121,9 @@ def calculate_concentration_score(
     prob_dict: Dict[str, float], weights: Optional[Dict[str, float]] = None
 ) -> float:
     """
-    Hàm tính toán điểm độ tập trung (0 - 100%) chuẩn hóa từ dict xác suất cảm xúc.
+    Tính điểm độ tập trung (0 - 100%) từ phân phối xác suất 7 cảm xúc.
+    Mở rộng từ Concentration Index của Sharma et al. (2019) trên toàn bộ phân phối
+    xác suất (Σ wᵢ × Pᵢ) kết hợp chuẩn hóa Min-Max về thang [0, 100].
     Sử dụng thống nhất cho cả per-frame (Single Frame / Video Realtime) và Session Tracker.
     """
     w_dict = weights if weights is not None else DEFAULT_WEIGHTS
@@ -149,7 +153,7 @@ def generate_qualitative_assessment(summary_dict: Dict[str, Any]) -> Dict[str, A
     Cơ sở khoa học:
     - Xếp loại 5 bậc theo thang Likert (Likert, 1932) với phân khoảng đều.
     - Phân nhóm cảm xúc tích cực/tiêu cực theo mô hình Emotional Engagement (Fredricks et al., 2004).
-    - Phương pháp đánh giá tự động từ biểu cảm khuôn mặt (Whitehill et al., 2014).
+    - Chỉ số tập trung từ biểu cảm khuôn mặt mở rộng từ Sharma et al. (2019) trên phân phối 7 cảm xúc.
 
     Args:
         summary_dict: Dict chứa final_score, emotions_percent, duration_seconds, ...
@@ -447,7 +451,7 @@ class SessionEmotionTracker:
         self, weights: Optional[Dict[str, float]] = None
     ) -> Dict[str, Any]:
         """
-        Tính điểm cuối buổi theo công thức Σ(wᵢ × Pᵢ) / Σwᵢ hoặc normalized 0-100.
+        Tính điểm cuối buổi theo kỳ vọng tuyến tính Σ(wᵢ × Pᵢ) và chuẩn hóa Min-Max về [0, 100].
         Pᵢ là tỷ lệ/xác suất trung bình của cảm xúc i (trong khoảng [0, 1]).
         """
         if self.total_faces == 0:
@@ -466,11 +470,10 @@ class SessionEmotionTracker:
         # Chuyển % về xác suất Pᵢ in [0, 1]
         probs = {k: percents.get(k, 0.0) / 100.0 for k in EMOTION_KEYS}
 
-        # 1. Tính theo công thức chuẩn Σ(wᵢ × Pᵢ) / Σwᵢ
+        # 1. Kỳ vọng trọng số chưa chuẩn hóa: Σ(wᵢ × Pᵢ)
         sum_w_p = sum(w_dict.get(k, 0.0) * probs[k] for k in EMOTION_KEYS)
         sum_w = sum(w_dict.get(k, 0.0) for k in EMOTION_KEYS)
-
-        raw_score = sum_w_p / sum_w if sum_w != 0 else 0.0
+        raw_score = sum_w_p
 
         # 2. Quy đổi sang thang điểm trực quan 0 - 100 (Score Normalized)
         score_normalized = calculate_concentration_score(probs, w_dict)

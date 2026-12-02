@@ -54,7 +54,7 @@ def save_session_record(session_data: Dict[str, Any]):
 
 @app.get("/")
 def read_root():
-    return {"message": "Welcome to Emotion & Concentration Analysis API (EduFocus AI)"}
+    return {"message": "Welcome to Emotion & Concentration Analysis API"}
 
 
 @app.post("/analyze_emotion")

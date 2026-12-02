@@ -1,4 +1,4 @@
-# 🎓 EduFocus AI — Hệ Thống Nhận Diện Cảm Xúc Đa Mô Thức & Đánh Giá Độ Tập Trung Trong Giáo Dục
+# 🎓 Hệ Thống Nhận Diện Cảm Xúc Đa Mô Thức & Đánh Giá Độ Tập Trung Trong Giáo Dục
 
 > **Dự án Nghiên cứu & Ứng dụng AI Giáo dục Thông minh** 
 
@@ -223,16 +223,14 @@ Khi học sinh phát biểu hoặc trao đổi bài học, chuyển động mở
 - Hệ thống áp dụng **Upper-Face Gating**: Hạ thấp đóng góp của biên độ miệng, ưu tiên vùng cơ mắt và ấn đường, giữ kết quả nhận diện luôn khách quan.
 
 ### 5.3. Thuật toán Đo lường Chỉ số Tập trung (Concentration Index)
-Chỉ số tập trung trong lớp học ($C \in [0, 100]$) được tính toán dựa trên mô hình tâm lý học sư phạm kết hợp ánh xạ cảm xúc và tư thế đầu:
+Chỉ số tập trung trong lớp học ($C \in [0, 100]$) được tính bằng cách mở rộng bảng trọng số cảm xúc của **Sharma et al. (2019)** (*"Student Engagement Detection Using Emotion Analysis, Eye Tracking and Head Movement with Machine Learning"*) trên toàn bộ phân phối xác suất 7 cảm xúc kết hợp chuẩn hóa Min–Max:
 
-$$C_t = 100 \times \left( \sum_{k=1}^7 \omega_k \cdot P_k^{\text{smooth}} \right) \times \Phi(\text{HeadPose}) \times \Psi(\text{BlinkRate})$$
+$$C_t = \text{clip}\left(\frac{\sum_{k=1}^7 \omega_k \cdot P_k - \min(\omega)}{\max(\omega) - \min(\omega)} \times 100,\ 0,\ 100\right)$$
 
-- **Hệ số cảm xúc $\omega_k$**:
-  - *Tích cực / Tập trung cao*: `Neutral` ($\omega = 1.00$), `Happy` / Hứng thú học tập ($\omega = 0.90$).
-  - *Nghi ngờ / Cần hỗ trợ*: `Surprise` ($\omega = 0.70$).
-  - *Mất tập trung / Tiêu cực*: `Sad` ($\omega = 0.40$), `Fear` ($\omega = 0.35$), `Angry` ($\omega = 0.20$), `Disgust` ($\omega = 0.15$).
-- **Hệ số tư thế đầu $\Phi(\text{HeadPose})$**: Tính toán từ góc Yaw, Pitch, Roll qua PnP. Khi học sinh gục đầu xuống bàn hoặc quay đầu quá $35^\circ$ khỏi màn hình/bảng đen, hệ số giảm tương ứng.
-- **Hệ số chớp mắt $\Psi(\text{BlinkRate})$**: Giám sát chỉ số EAR (Eye Aspect Ratio). Phát hiện trạng thái ngủ gật hoặc mắt nhắm nghiền kéo dài.
+- **Hệ số cảm xúc $\omega_k$** (Sharma et al., 2019):
+  - *Tích cực / Tập trung*: `Neutral` ($\omega = 0.90$), `Happy` ($\omega = 0.60$), `Surprise` ($\omega = 0.60$).
+  - *Thiếu tập trung / Tiêu cực*: `Sad` ($\omega = 0.30$), `Fear` ($\omega = 0.30$), `Angry` ($\omega = 0.25$), `Disgust` ($\omega = 0.20$).
+- **Chuẩn hóa Min–Max**: Quy đổi kỳ vọng $\sum \omega_k P_k \in [0.20, 0.90]$ về đúng dải `0 – 100%`, tương thích với thang đánh giá 5 bậc Likert.
 
 ### 5.4. Cơ chế Tự động Chốt Buổi Học & Xuất Báo cáo Excel (Zero-Touch Auto-Export)
 - `SessionEmotionTracker` tự động ghi nhận dữ liệu theo chu kỳ 1 phút (timeline snapshot).
@@ -510,4 +508,3 @@ Tất cả các tài liệu được trích dẫn theo chuẩn học thuật qu�
    🔗 [arXiv:1512.03385](https://arxiv.org/abs/1512.03385)
 
 ---
-*Dự án được bảo trợ phát triển bởi nhóm nghiên cứu EduFocus AI — Toàn quyền bảo lưu mã nguồn.*

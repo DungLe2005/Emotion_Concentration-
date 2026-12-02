@@ -1,5 +1,5 @@
 """
-Visual Projection Module for EduFocus AI.
+Visual Projection Module.
 Ánh xạ đặc trưng thị giác 512D từ CLIP sang không gian thích hợp cho vi biểu cảm khuôn mặt.
 """
 

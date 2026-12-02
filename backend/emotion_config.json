@@ -1,20 +1,19 @@
 {
   "weights": {
-    "neutral": 19.0667,
-    "happy": 1.1681,
-    "surprise": 11.5384,
-    "sad": -4.7819,
-    "fear": -15.3834,
-    "angry": -9.0782,
-    "disgust": -2.5308
+    "neutral": 0.9,
+    "happy": 0.6,
+    "surprise": 0.6,
+    "sad": 0.3,
+    "fear": 0.3,
+    "angry": 0.25,
+    "disgust": 0.2
   },
   "auto_end_empty_limit": 2,
   "sampling_interval_seconds": 30,
   "min_faces_threshold": 1,
-  "calibration_metadata": {
-    "pearson_r": 0.9426,
-    "p_value": 4.4436627554439766e-06,
-    "num_samples": 60,
-    "calibrated_at": "2026-07-28 15:31:45"
+  "reference_metadata": {
+    "method": "Sharma et al. (2019) Emotion Weights + Full-Distribution Expectation + Min-Max Normalization",
+    "paper": "Student Engagement Detection Using Emotion Analysis, Eye Tracking and Head Movement with Machine Learning",
+    "updated_at": "2026-11-30"
   }
 }

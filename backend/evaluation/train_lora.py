@@ -1,5 +1,5 @@
 """
-Huấn luyện CLIP Fine-tuning với LoRA (Low-Rank Adaptation) - EduFocus AI
+Huấn luyện CLIP Fine-tuning với LoRA (Low-Rank Adaptation)
 Áp dụng LoRA vào các Transformer Blocks 4 -> 11 của CLIP ViT-B/16 (hoặc ViT-B/32).
 Đóng băng 100% Backbone gốc (W0) và Text Encoder.
 Tối ưu hóa liên kết: LoRA (Visual) + VisualProjection (512D) + FacialQueryCrossAttention (128D) + Baseline EmotionMLP Head.
@@ -410,7 +410,7 @@ def load_clip_backbone(
 
 def run_training(args):
     print("=" * 80)
-    print("🚀 BẮT ĐẦU HUẤN LUYỆN CLIP VỚI LoRA (LOW-RANK ADAPTATION) - EDUFOCUS AI")
+    print("🚀 BẮT ĐẦU HUẤN LUYỆN CLIP VỚI LoRA (LOW-RANK ADAPTATION)")
     print("=" * 80)
 
     device = torch.device(args.device if torch.cuda.is_available() else "cpu")
@@ -590,17 +590,28 @@ def run_training(args):
     )
 
     # 4. Thiết lập Optimizer & Scheduler
+    is_large_imbalanced = any(k in args.dataset.lower() for k in ("affectnet", "ferplus"))
+    eff_lora_lr = args.lora_lr if args.lora_lr is not None else (5e-5 if is_large_imbalanced else 2e-4)
+    eff_head_lr = args.head_lr if args.head_lr is not None else (3e-4 if is_large_imbalanced else 1e-3)
+    eff_weight_power = getattr(args, "weight_power", None)
+    if eff_weight_power is None:
+        eff_weight_power = 0.5 if is_large_imbalanced else 1.0
+
+    print(
+        f"  - Learning Rate: LoRA={eff_lora_lr:.2e}, Head={eff_head_lr:.2e} | Weight Power={eff_weight_power}"
+    )
+
     optimizer = optim.AdamW(
         [
             {
                 "params": lora_params,
-                "lr": args.lora_lr,
+                "lr": eff_lora_lr,
                 "weight_decay": 1e-2,
                 "name": "lora",
             },
             {
                 "params": adapter_params,
-                "lr": args.head_lr,
+                "lr": eff_head_lr,
                 "weight_decay": 1e-4,
                 "name": "adapter",
             },
@@ -618,10 +629,17 @@ def run_training(args):
     # 5. Class Weights & Loss
     class_counts = np.bincount(train_labels, minlength=num_classes)
     total_samples = len(train_labels)
-    class_weights = total_samples / (
+    raw_weights = total_samples / (
         num_classes * np.maximum(class_counts, 1).astype(float)
     )
-    class_weights = torch.tensor(class_weights, dtype=torch.float, device=device)
+    if eff_weight_power != 1.0:
+        class_weights_np = np.power(raw_weights, eff_weight_power)
+        class_weights_np = class_weights_np / np.mean(class_weights_np)
+        class_weights_np = np.clip(class_weights_np, 0.3, 4.0)
+    else:
+        class_weights_np = raw_weights
+    print(f"  - Class Weights: {[round(float(w), 2) for w in class_weights_np]}")
+    class_weights = torch.tensor(class_weights_np, dtype=torch.float, device=device)
     criterion = FocalLoss(alpha=class_weights, gamma=2.0, label_smoothing=0.05)
 
     scaler = (
@@ -1128,7 +1146,7 @@ def run_training(args):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Huấn Luyện CLIP Fine-Tuning với LoRA (EduFocus AI)"
+        description="Huấn Luyện CLIP Fine-Tuning với LoRA"
     )
     parser.add_argument(
         "--dataset",
@@ -1201,14 +1219,20 @@ def main():
     parser.add_argument(
         "--lora_lr",
         type=float,
-        default=2e-4,
-        help="Learning rate cho các tham số LoRA (Mặc định: 2e-4)",
+        default=None,
+        help="Learning rate cho LoRA (Mặc định: 2e-4 cho RAF-DB, tự hạ 5e-5 cho AffectNet/FERPlus)",
     )
     parser.add_argument(
         "--head_lr",
         type=float,
-        default=1e-3,
-        help="Learning rate cho Projections + Facial Cross-Attention + Head (Mặc định: 1e-3)",
+        default=None,
+        help="Learning rate cho Projections + Cross-Attention + Head (Mặc định: 1e-3 cho RAF-DB, tự hạ 3e-4 cho AffectNet/FERPlus)",
+    )
+    parser.add_argument(
+        "--weight_power",
+        type=float,
+        default=None,
+        help="Số mũ làm mượt class weights (Mặc định: 1.0 cho RAF-DB, 0.5 [sqrt] cho AffectNet/FERPlus)",
     )
     parser.add_argument(
         "--device", type=str, default="cuda:0", help="Thiết bị: cuda:0 hoặc cpu"

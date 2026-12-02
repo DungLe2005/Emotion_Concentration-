@@ -129,9 +129,6 @@ function App() {
             <BrainCircuit className="w-6 h-6" />
           </div>
           <div>
-            <h1 className="text-xl font-extrabold font-heading text-slate-900 tracking-tight flex items-center gap-2">
-              EduFocus AI
-            </h1>
             <p className="text-xs text-slate-500 font-medium">Hệ Thống Phân Tích Cảm Xúc & Độ Tập Trung Học Sinh</p>
           </div>
         </div>
