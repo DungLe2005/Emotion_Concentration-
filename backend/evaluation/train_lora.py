@@ -26,7 +26,7 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 import torch.nn.functional as F
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import Dataset, DataLoader, WeightedRandomSampler
 from sklearn.metrics import (
     accuracy_score,
     f1_score,
@@ -626,21 +626,31 @@ def run_training(args):
         eta_min_ratio=0.02,
     )
 
-    # 5. Class Weights & Loss
+    # 5. Class Weights & Loss / Balanced Sampler
     class_counts = np.bincount(train_labels, minlength=num_classes)
     total_samples = len(train_labels)
-    raw_weights = total_samples / (
-        num_classes * np.maximum(class_counts, 1).astype(float)
-    )
-    if eff_weight_power != 1.0:
-        class_weights_np = np.power(raw_weights, eff_weight_power)
-        class_weights_np = class_weights_np / np.mean(class_weights_np)
-        class_weights_np = np.clip(class_weights_np, 0.3, 4.0)
+    use_balanced_sampler = is_large_imbalanced
+
+    if use_balanced_sampler:
+        sample_weights = torch.DoubleTensor(
+            [1.0 / max(1, int(class_counts[lbl])) for lbl in train_labels]
+        )
+        criterion = FocalLoss(alpha=None, gamma=2.0, label_smoothing=0.05)
+        print("  - Cơ chế cân bằng lớp: WeightedRandomSampler (mỗi batch phân bố đều các lớp, alpha=None)")
     else:
-        class_weights_np = raw_weights
-    print(f"  - Class Weights: {[round(float(w), 2) for w in class_weights_np]}")
-    class_weights = torch.tensor(class_weights_np, dtype=torch.float, device=device)
-    criterion = FocalLoss(alpha=class_weights, gamma=2.0, label_smoothing=0.05)
+        sample_weights = None
+        raw_weights = total_samples / (
+            num_classes * np.maximum(class_counts, 1).astype(float)
+        )
+        if eff_weight_power != 1.0:
+            class_weights_np = np.power(raw_weights, eff_weight_power)
+            class_weights_np = class_weights_np / np.mean(class_weights_np)
+            class_weights_np = np.clip(class_weights_np, 0.3, 4.0)
+        else:
+            class_weights_np = raw_weights
+        print(f"  - Class Weights: {[round(float(w), 2) for w in class_weights_np]}")
+        class_weights = torch.tensor(class_weights_np, dtype=torch.float, device=device)
+        criterion = FocalLoss(alpha=class_weights, gamma=2.0, label_smoothing=0.05)
 
     scaler = (
         torch.amp.GradScaler("cuda", init_scale=args.init_scale)
@@ -861,14 +871,29 @@ def run_training(args):
         # Dùng generator cố định theo epoch để có thể resume đúng step giữa chừng
         ep_generator = torch.Generator()
         ep_generator.manual_seed(42 + epoch)
-        epoch_train_loader = DataLoader(
-            train_ds,
-            batch_size=args.batch_size,
-            shuffle=True,
-            generator=ep_generator,
-            num_workers=args.workers,
-            pin_memory=True,
-        )
+        if use_balanced_sampler and sample_weights is not None:
+            ep_sampler = WeightedRandomSampler(
+                sample_weights,
+                num_samples=len(train_ds),
+                replacement=True,
+                generator=ep_generator,
+            )
+            epoch_train_loader = DataLoader(
+                train_ds,
+                batch_size=args.batch_size,
+                sampler=ep_sampler,
+                num_workers=args.workers,
+                pin_memory=True,
+            )
+        else:
+            epoch_train_loader = DataLoader(
+                train_ds,
+                batch_size=args.batch_size,
+                shuffle=True,
+                generator=ep_generator,
+                num_workers=args.workers,
+                pin_memory=True,
+            )
 
         pbar = safe_tqdm(
             epoch_train_loader, desc=f"Epoch {epoch:02d}/{args.epochs:02d} [Train]"
