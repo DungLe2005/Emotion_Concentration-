@@ -26,7 +26,7 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 import torch.nn.functional as F
-from torch.utils.data import Dataset, DataLoader, WeightedRandomSampler
+from torch.utils.data import Dataset, DataLoader
 from sklearn.metrics import (
     accuracy_score,
     f1_score,
@@ -213,6 +213,34 @@ class FocalLoss(nn.Module):
         elif self.reduction == "sum":
             return loss.sum()
         return loss
+
+
+class LogitAdjustedLoss(nn.Module):
+    """
+    Logit-Adjusted Cross-Entropy Loss (Menon et al., ICLR 2021)
+    cho dữ liệu lệch lớp (Long-Tail) như AffectNet-7 và FERPlus.
+    """
+
+    def __init__(
+        self,
+        log_priors: torch.Tensor,
+        tau: float = 1.0,
+        label_smoothing: float = 0.05,
+    ):
+        super().__init__()
+        self.register_buffer("log_priors", log_priors.float())
+        self.tau = tau
+        self.label_smoothing = label_smoothing
+
+    def forward(self, logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        adjusted_logits = logits + self.tau * self.log_priors.to(
+            device=logits.device, dtype=logits.dtype
+        )
+        return F.cross_entropy(
+            adjusted_logits,
+            targets,
+            label_smoothing=self.label_smoothing,
+        )
 
 
 class MultimodalEmotionDataset(Dataset):
@@ -626,19 +654,20 @@ def run_training(args):
         eta_min_ratio=0.02,
     )
 
-    # 5. Class Weights & Loss / Balanced Sampler
+    # 5. Class Weights & Loss
     class_counts = np.bincount(train_labels, minlength=num_classes)
     total_samples = len(train_labels)
-    use_balanced_sampler = is_large_imbalanced
 
-    if use_balanced_sampler:
-        sample_weights = torch.DoubleTensor(
-            [1.0 / max(1, int(class_counts[lbl])) for lbl in train_labels]
+    if is_large_imbalanced:
+        priors = np.maximum(class_counts, 1).astype(np.float32) / float(total_samples)
+        log_priors = torch.tensor(np.log(priors), dtype=torch.float32, device=device)
+        criterion = LogitAdjustedLoss(
+            log_priors=log_priors,
+            tau=1.0,
+            label_smoothing=0.05,
         )
-        criterion = FocalLoss(alpha=None, gamma=2.0, label_smoothing=0.05)
-        print("  - Cơ chế cân bằng lớp: WeightedRandomSampler (mỗi batch phân bố đều các lớp, alpha=None)")
+        print("  - Cơ chế cân bằng lớp: LogitAdjustedLoss (tau=1.0, shuffle=True không lặp ảnh)")
     else:
-        sample_weights = None
         raw_weights = total_samples / (
             num_classes * np.maximum(class_counts, 1).astype(float)
         )
@@ -871,29 +900,14 @@ def run_training(args):
         # Dùng generator cố định theo epoch để có thể resume đúng step giữa chừng
         ep_generator = torch.Generator()
         ep_generator.manual_seed(42 + epoch)
-        if use_balanced_sampler and sample_weights is not None:
-            ep_sampler = WeightedRandomSampler(
-                sample_weights,
-                num_samples=len(train_ds),
-                replacement=True,
-                generator=ep_generator,
-            )
-            epoch_train_loader = DataLoader(
-                train_ds,
-                batch_size=args.batch_size,
-                sampler=ep_sampler,
-                num_workers=args.workers,
-                pin_memory=True,
-            )
-        else:
-            epoch_train_loader = DataLoader(
-                train_ds,
-                batch_size=args.batch_size,
-                shuffle=True,
-                generator=ep_generator,
-                num_workers=args.workers,
-                pin_memory=True,
-            )
+        epoch_train_loader = DataLoader(
+            train_ds,
+            batch_size=args.batch_size,
+            shuffle=True,
+            generator=ep_generator,
+            num_workers=args.workers,
+            pin_memory=True,
+        )
 
         pbar = safe_tqdm(
             epoch_train_loader, desc=f"Epoch {epoch:02d}/{args.epochs:02d} [Train]"
