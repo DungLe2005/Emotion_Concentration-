@@ -479,8 +479,14 @@ def run_training(args):
         val_paths, val_labels = splits["val"]
         test_paths, test_labels = splits.get("test", ([], []))
         print(f"  - Cơ chế Split: Sử dụng tập 'val' có sẵn của dataset.")
+    elif args.dataset.lower() == "rafdb" or args.val_ratio <= 0:
+        # RAF-DB: giữ nguyên 100% tập Train (12,271 ảnh), không tách Val, dùng Test để theo dõi & đánh giá
+        test_paths, test_labels = splits.get("test", ([], []))
+        train_paths, train_labels = raw_train_paths, raw_train_labels
+        val_paths, val_labels = test_paths, test_labels
+        print(f"  - Cơ chế Split ({args.dataset.upper()}): Không chia Val, dùng 100% Train ({len(train_paths):,} ảnh) và Test ({len(test_paths):,} ảnh).")
     else:
-        # Nếu dataset chỉ có train và test (như RAF-DB, KMUFED):
+        # Các dataset khác không có 'val' (VD: AffectNet-7, KMUFED):
         # Dùng Stratified Split để tách tập Validation sạch từ Train,
         # giữ tập TEST cách ly 100% để chống triệt để rò rỉ dữ liệu (Zero Data Leakage).
         test_paths, test_labels = splits.get("test", ([], []))

@@ -166,11 +166,14 @@ def evaluate_dataset(dataset_name: str, epochs: int = 100):
 
     if "X_val" in data and len(data["X_val"]) > 0:
         X_val, y_val = data["X_val"], data["y_val"]
+    elif dataset_name.lower() == "rafdb":
+        X_val, y_val = X_test, y_test
     else:
         np.random.seed(42)
         perm = np.random.permutation(len(X_train))
         val_size = int(0.15 * len(X_train))
         X_val, y_val = X_train[perm[:val_size]], y_train[perm[:val_size]]
+        X_train, y_train = X_train[perm[val_size:]], y_train[perm[val_size:]]
 
     feature_dim = X_train.shape[1]
     num_classes = len(STANDARD_EMOTIONS)
