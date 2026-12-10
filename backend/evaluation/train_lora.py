@@ -308,12 +308,14 @@ class MultimodalLoRAModel(nn.Module):
         num_classes: int = 7,
         facial_out_dim: int = 128,
         emotions: Optional[List[str]] = None,
+        fca_variant: str = "base",
     ):
         super().__init__()
         self.clip = clip_model
         self.emotions = emotions or (FERPLUS_8_EMOTIONS if num_classes == 8 else STANDARD_EMOTIONS)
         self.num_classes = len(self.emotions)
-        self.facial_out_dim = facial_out_dim
+        self.fca_variant = fca_variant.lower()
+        self.facial_out_dim = 0 if self.fca_variant == "none" else facial_out_dim
 
         # Tiêm LoRA vào nhánh Visual của CLIP
         self.lora_info = apply_lora_to_clip_visual(
@@ -334,18 +336,31 @@ class MultimodalLoRAModel(nn.Module):
         # Tầng chiếu tuyến tính riêng biệt cho nhánh Visual (512D -> 512D)
         self.visual_proj = VisualProjection(in_dim=512, out_dim=512, dropout=0.1)
 
-        # Facial Query Cross-Attention (32 queries -> 128D)
-        self.facial_cross_attn = FacialQueryCrossAttention(
-            embed_dim=768,
-            num_queries=32,
-            num_heads=8,
-            num_layers=2,
-            out_dim=facial_out_dim,
-            dropout=0.1,
-        )
+        # Facial Query Cross-Attention (base: 768D / lightweight: 256D / none: bỏ)
+        if self.fca_variant == "none":
+            self.facial_cross_attn = None
+        elif self.fca_variant == "lightweight":
+            self.facial_cross_attn = FacialQueryCrossAttention(
+                embed_dim=768,
+                decoder_dim=256,
+                num_queries=32,
+                num_heads=4,
+                num_layers=2,
+                out_dim=self.facial_out_dim,
+                dropout=0.1,
+            )
+        else:
+            self.facial_cross_attn = FacialQueryCrossAttention(
+                embed_dim=768,
+                num_queries=32,
+                num_heads=8,
+                num_layers=2,
+                out_dim=self.facial_out_dim,
+                dropout=0.1,
+            )
 
-        # Classifier Head nhận vector: [512D Visual + num_classes Text + 128D Facial CA]
-        total_dim = 512 + self.num_classes + facial_out_dim
+        # Classifier Head nhận vector: [512D Visual + num_classes Text (+ 128D Facial CA)]
+        total_dim = 512 + self.num_classes + self.facial_out_dim
         self.head = EmotionMLP(input_dim=total_dim, num_classes=self.num_classes)
 
     def forward(self, images: torch.Tensor) -> torch.Tensor:
@@ -358,19 +373,20 @@ class MultimodalLoRAModel(nn.Module):
         # 2. Chiếu tuyến tính nhánh Visual (512D)
         h_vis = self.visual_proj(img_feats)
 
-        # 3. Tính tương đồng ngữ nghĩa với 7 Prompt Text (7D)
+        # 3. Tính tương đồng ngữ nghĩa với Prompt Text
         prompt_sims = (
             img_norm
             @ self.cached_text_norm.to(device=img_norm.device, dtype=img_norm.dtype).T
         )
 
-        # 4. Facial Keypoint Queries Cross-Attention (128D)
-        h_facial = self.facial_cross_attn(patch_tokens)
+        # 4. Facial Keypoint Queries Cross-Attention (nếu bật)
+        if self.facial_cross_attn is not None:
+            h_facial = self.facial_cross_attn(patch_tokens)
+            combined = torch.cat([h_vis, prompt_sims, h_facial], dim=1)
+        else:
+            combined = torch.cat([h_vis, prompt_sims], dim=1)
 
-        # 5. Ghép nối thành vector 647D chuẩn
-        combined = torch.cat([h_vis, prompt_sims, h_facial], dim=1)
-
-        # 6. Dự đoán 7 logits qua Baseline EmotionMLP
+        # 5. Dự đoán logits qua Baseline EmotionMLP
         logits = self.head(combined)
         return logits
 
@@ -604,18 +620,18 @@ def run_training(args):
         lora_dropout=args.lora_dropout,
         num_classes=num_classes,
         emotions=emotions,
+        fca_variant=getattr(args, "fca_variant", "base"),
     ).to(device)
 
     print(f"  - Các Blocks đã tiêm LoRA: {model.lora_info['target_blocks']}")
     print(f"  - Tổng số tham số LoRA: {model.lora_info['total_lora_params']:,}")
+    print(f"  - Biến thể FCA: {model.fca_variant} (out_dim={model.facial_out_dim})")
 
     # Đếm số tham số trainable
     lora_params = get_lora_parameters(model.clip)
-    adapter_params = (
-        list(model.visual_proj.parameters())
-        + list(model.facial_cross_attn.parameters())
-        + list(model.head.parameters())
-    )
+    adapter_params = list(model.visual_proj.parameters()) + list(model.head.parameters())
+    if model.facial_cross_attn is not None:
+        adapter_params += list(model.facial_cross_attn.parameters())
     all_trainable_params = lora_params + adapter_params
     num_trainable_params = sum(p.numel() for p in all_trainable_params)
     total_params = sum(p.numel() for p in model.parameters())
@@ -873,7 +889,8 @@ def run_training(args):
             "lora_info": model.lora_info,
             "lora_state_dict": extract_lora_state_dict(model.clip),
             "visual_proj": model.visual_proj.state_dict(),
-            "facial_cross_attn": model.facial_cross_attn.state_dict(),
+            "facial_cross_attn": model.facial_cross_attn.state_dict() if model.facial_cross_attn is not None else None,
+            "fca_variant": model.fca_variant,
             "head": model.head.state_dict(),
             "optimizer": optimizer.state_dict(),
             "scheduler": scheduler.state_dict() if scheduler else None,
@@ -1051,10 +1068,11 @@ def run_training(args):
                     model.visual_proj.state_dict(),
                     os.path.join(target_dir, "visual_proj_best.pth"),
                 )
-                safe_torch_save(
-                    model.facial_cross_attn.state_dict(),
-                    os.path.join(target_dir, "facial_cross_attn_best.pth"),
-                )
+                if model.facial_cross_attn is not None:
+                    safe_torch_save(
+                        model.facial_cross_attn.state_dict(),
+                        os.path.join(target_dir, "facial_cross_attn_best.pth"),
+                    )
 
             # Lưu trọng số Baseline EmotionMLP
             for target_dir in head_target_dirs:
@@ -1113,7 +1131,7 @@ def run_training(args):
                     model.visual_proj.load_state_dict(ckpt["visual_proj"])
                 except Exception:
                     pass
-            if "facial_cross_attn" in ckpt:
+            if ckpt.get("facial_cross_attn") is not None and model.facial_cross_attn is not None:
                 try:
                     model.facial_cross_attn.load_state_dict(ckpt["facial_cross_attn"])
                 except Exception:
@@ -1341,6 +1359,13 @@ def main():
         type=int,
         default=0,
         help="Lưu checkpoint giữa epoch sau mỗi N bước (khuyên dùng 500 cho AffectNet-7)",
+    )
+    parser.add_argument(
+        "--fca_variant",
+        type=str,
+        default="base",
+        choices=["base", "lightweight", "none"],
+        help="Biến thể FacialQueryCrossAttention cho ablation: base (14.4M), lightweight (1.89M), none (bỏ FCA)",
     )
     args = parser.parse_args()
 
