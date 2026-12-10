@@ -63,6 +63,7 @@ from dataset.dataset_loader import (
 from models.mlp import EmotionMLP
 from models.facial_cross_attention import (
     FacialQueryCrossAttention,
+    CrossModalPatchAttention,
     extract_clip_visual_and_patches,
 )
 from models.visual_projection import VisualProjection
@@ -336,9 +337,20 @@ class MultimodalLoRAModel(nn.Module):
         # Tầng chiếu tuyến tính riêng biệt cho nhánh Visual (512D -> 512D)
         self.visual_proj = VisualProjection(in_dim=512, out_dim=512, dropout=0.1)
 
-        # Facial Query Cross-Attention (base: 768D / lightweight: 256D / none: bỏ)
+        # Facial Query Cross-Attention / Cross-Modal Patch Attention
         if self.fca_variant == "none":
             self.facial_cross_attn = None
+        elif self.fca_variant == "cross_modal":
+            self.facial_cross_attn = CrossModalPatchAttention(
+                visual_dim=768,
+                text_dim=512,
+                num_classes=self.num_classes,
+                decoder_dim=256,
+                num_heads=4,
+                num_layers=2,
+                out_dim=self.facial_out_dim,
+                dropout=0.1,
+            )
         elif self.fca_variant == "lightweight":
             self.facial_cross_attn = FacialQueryCrossAttention(
                 embed_dim=768,
@@ -379,9 +391,12 @@ class MultimodalLoRAModel(nn.Module):
             @ self.cached_text_norm.to(device=img_norm.device, dtype=img_norm.dtype).T
         )
 
-        # 4. Facial Keypoint Queries Cross-Attention (nếu bật)
+        # 4. Facial / Cross-Modal Patch Attention (nếu bật)
         if self.facial_cross_attn is not None:
-            h_facial = self.facial_cross_attn(patch_tokens)
+            if self.fca_variant == "cross_modal":
+                h_facial = self.facial_cross_attn(patch_tokens, self.cached_text_norm)
+            else:
+                h_facial = self.facial_cross_attn(patch_tokens)
             combined = torch.cat([h_vis, prompt_sims, h_facial], dim=1)
         else:
             combined = torch.cat([h_vis, prompt_sims], dim=1)
@@ -1364,8 +1379,8 @@ def main():
         "--fca_variant",
         type=str,
         default="base",
-        choices=["base", "lightweight", "none"],
-        help="Biến thể FacialQueryCrossAttention cho ablation: base (14.4M), lightweight (1.89M), none (bỏ FCA)",
+        choices=["base", "lightweight", "none", "cross_modal"],
+        help="Biến thể nhánh Patch Attention: base (14.4M), lightweight (1.89M), cross_modal (Text-Guided ~1.4M), none (bỏ FCA)",
     )
     args = parser.parse_args()
 

@@ -238,6 +238,129 @@ class FacialQueryCrossAttention(nn.Module):
         return facial_features
 
 
+class CrossModalPatchAttention(nn.Module):
+    """
+    Text-Guided Cross-Modal Patch Attention (Nhẹ ~1.4M params, thay thế 32 queries dò mù):
+    - Query (Q): Nhúng văn bản mô tả Action Units của các lớp cảm xúc [num_classes, 512] -> [B, num_classes, decoder_dim]
+    - Key/Value (K, V): Patch Tokens không gian của CLIP ViT [B, N_patches, 768] -> [B, N_patches, decoder_dim]
+    - Cho phép từng lớp cảm xúc chủ động truy vấn các vùng cơ mặt cục bộ tương ứng với mô tả FACS,
+      đồng thời hỗ trợ trả về Attention Map [B, num_classes, N_patches] để trực quan hóa.
+    """
+
+    def __init__(
+        self,
+        visual_dim: int = 768,
+        text_dim: int = 512,
+        num_classes: int = 7,
+        decoder_dim: int = 256,
+        num_heads: int = 4,
+        num_layers: int = 2,
+        out_dim: int = 128,
+        dropout: float = 0.1,
+    ):
+        super().__init__()
+        self.visual_dim = visual_dim
+        self.text_dim = text_dim
+        self.num_classes = num_classes
+        self.decoder_dim = decoder_dim
+        self.num_layers = num_layers
+        self.out_dim = out_dim
+
+        # Chiếu Patch Tokens (768 -> 256) và Text Embeddings (512 -> 256) về cùng không gian
+        self.kv_proj = nn.Sequential(
+            nn.Linear(visual_dim, decoder_dim),
+            nn.LayerNorm(decoder_dim),
+        )
+        self.q_proj = nn.Sequential(
+            nn.Linear(text_dim, decoder_dim),
+            nn.LayerNorm(decoder_dim),
+        )
+        # Độ lệch thích ứng nhỏ giúp Query văn bản điều chỉnh nhẹ sang miền khuôn mặt
+        self.query_bias = nn.Parameter(torch.zeros(1, num_classes, decoder_dim))
+
+        # Các tầng Cross-Attention + FFN (Pre-LN)
+        self.layers = nn.ModuleList([
+            nn.ModuleDict({
+                "norm_q": nn.LayerNorm(decoder_dim),
+                "norm_kv": nn.LayerNorm(decoder_dim),
+                "cross_attn": nn.MultiheadAttention(
+                    embed_dim=decoder_dim,
+                    num_heads=num_heads,
+                    dropout=dropout,
+                    batch_first=True,
+                ),
+                "norm_ffn": nn.LayerNorm(decoder_dim),
+                "ffn": nn.Sequential(
+                    nn.Linear(decoder_dim, decoder_dim * 2),
+                    nn.GELU(),
+                    nn.Dropout(dropout),
+                    nn.Linear(decoder_dim * 2, decoder_dim),
+                    nn.Dropout(dropout),
+                ),
+            })
+            for _ in range(num_layers)
+        ])
+
+        self.norm_out = nn.LayerNorm(decoder_dim)
+        self.pool_attn = nn.Linear(decoder_dim, 1)
+
+        proj_hidden_dim = min(decoder_dim, 256)
+        self.proj_head = nn.Sequential(
+            nn.Linear(decoder_dim, proj_hidden_dim),
+            nn.LayerNorm(proj_hidden_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(proj_hidden_dim, out_dim),
+            nn.LayerNorm(out_dim),
+        )
+
+    def forward(
+        self,
+        patch_tokens: torch.Tensor,
+        text_embeds: torch.Tensor,
+        return_attn: bool = False,
+    ):
+        """
+        Args:
+            patch_tokens: [B, N_patches, 768]
+            text_embeds:  [num_classes, 512] hoặc [B, num_classes, 512]
+            return_attn:  Nếu True, trả về thêm attn_weights [B, num_classes, N_patches]
+        """
+        B = patch_tokens.shape[0]
+        kv = self.kv_proj(patch_tokens)  # [B, N_patches, decoder_dim]
+
+        if text_embeds.dim() == 2:
+            t_in = text_embeds.unsqueeze(0).expand(B, -1, -1)
+        else:
+            t_in = text_embeds
+        q = self.q_proj(t_in.to(device=patch_tokens.device, dtype=patch_tokens.dtype))
+        q = q + self.query_bias
+
+        last_attn = None
+        for layer in self.layers:
+            q_norm = layer["norm_q"](q)
+            kv_norm = layer["norm_kv"](kv)
+            ca_out, attn_w = layer["cross_attn"](
+                q_norm,
+                kv_norm,
+                kv_norm,
+                need_weights=True,
+                average_attn_weights=True,
+            )
+            q = q + ca_out
+            q = q + layer["ffn"](layer["norm_ffn"](q))
+            last_attn = attn_w
+
+        q = self.norm_out(q)  # [B, num_classes, decoder_dim]
+        pool_w = F.softmax(self.pool_attn(q), dim=1)  # [B, num_classes, 1]
+        x_pooled = torch.sum(q * pool_w, dim=1)       # [B, decoder_dim]
+        facial_features = self.proj_head(x_pooled)    # [B, out_dim]
+
+        if return_attn:
+            return facial_features, last_attn
+        return facial_features
+
+
 def get_fca_ablation_variants() -> List[Dict[str, Any]]:
     """
     Sinh bảng đối chiếu các cấu hình Ablation của Facial Cross-Attention Module:

@@ -327,9 +327,10 @@ def load_model_for_eval(
     clip_model, _ = clip.load(clip_variant, device=device, jit=False)
     clip_model = clip_model.float()
 
-    # Tự động nhận diện số lớp (7 lớp chuẩn hoặc 8 lớp FERPlus) từ checkpoint
+    # Tự động nhận diện số lớp (7/8 lớp) và biến thể FCA từ checkpoint
     ckpt = None
     emotions = STANDARD_EMOTIONS
+    fca_variant = "base"
     if target_ckpt and os.path.exists(target_ckpt):
         print(f"👉 Đọc metadata checkpoint từ: {target_ckpt}")
         try:
@@ -339,6 +340,15 @@ def load_model_for_eval(
             elif "head" in ckpt and "fc3.weight" in ckpt["head"]:
                 n_cls = int(ckpt["head"]["fc3.weight"].shape[0])
                 emotions = FERPLUS_8_EMOTIONS if n_cls == 8 else STANDARD_EMOTIONS
+
+            if "fca_variant" in ckpt:
+                fca_variant = ckpt["fca_variant"]
+            elif ckpt.get("facial_cross_attn") is None:
+                fca_variant = "none"
+            elif "q_proj.0.weight" in ckpt.get("facial_cross_attn", {}):
+                fca_variant = "cross_modal"
+            elif "in_proj.0.weight" in ckpt.get("facial_cross_attn", {}):
+                fca_variant = "lightweight"
         except Exception as e:
             print(f"⚠️ Lỗi đọc trước checkpoint ({e})")
 
@@ -351,16 +361,17 @@ def load_model_for_eval(
         num_classes=len(emotions),
         facial_out_dim=128,
         emotions=emotions,
+        fca_variant=fca_variant,
     ).to(device_obj)
 
-    ckpt_meta = {"num_classes": len(emotions), "emotions": emotions}
+    ckpt_meta = {"num_classes": len(emotions), "emotions": emotions, "fca_variant": fca_variant}
     if ckpt is not None:
         try:
             if "lora_state_dict" in ckpt:
                 load_lora_state_dict(model.clip, ckpt["lora_state_dict"])
             if "visual_proj" in ckpt:
                 model.visual_proj.load_state_dict(ckpt["visual_proj"])
-            if "facial_cross_attn" in ckpt:
+            if ckpt.get("facial_cross_attn") is not None and model.facial_cross_attn is not None:
                 model.facial_cross_attn.load_state_dict(ckpt["facial_cross_attn"])
             if "head" in ckpt:
                 model.head.load_state_dict(ckpt["head"])
@@ -370,7 +381,7 @@ def load_model_for_eval(
                 "val_f1": ckpt.get("val_f1", 0.0),
                 "best_val_f1": ckpt.get("best_val_f1", 0.0),
             })
-            print(f"✅ Nạp checkpoint thành công! ({len(emotions)} lớp, Epoch: {ckpt_meta.get('epoch')}, Best Val F1: {ckpt_meta.get('best_val_f1', 0.0):.4f})")
+            print(f"✅ Nạp checkpoint thành công! ({len(emotions)} lớp, fca={fca_variant}, Epoch: {ckpt_meta.get('epoch')}, Best Val F1: {ckpt_meta.get('best_val_f1', 0.0):.4f})")
         except Exception as e:
             print(f"⚠️ Lỗi khi nạp checkpoint: {e}. Thử nạp từng file weights...")
     else:
