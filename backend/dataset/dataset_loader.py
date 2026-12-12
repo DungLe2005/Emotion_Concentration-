@@ -33,8 +33,9 @@ def get_emotion_centroid_embeddings(
     emotions: Optional[List[str]] = None,
 ) -> torch.Tensor:
     """
-    Tính toán vector biểu diễn ngữ nghĩa chuẩn hóa (N_classes, 512) cho danh sách cảm xúc
-    theo cấu trúc prompt thống nhất: "a photo of a {emotion} face".
+    Tính toán vector biểu diễn ngữ nghĩa chuẩn hóa (N_classes, 512) cho danh sách cảm xúc:
+    - Ưu tiên nạp các câu mô tả Action Units (FACS) sạch từ `fer_descriptions.json` và lấy Centroid (L2-norm).
+    - Fallback về mẫu prompt đơn giản `"a photo of a {emotion} face"` nếu không tìm thấy file hoặc lớp.
 
     Returns:
         torch.Tensor hình dạng (len(emotions), 512) kiểu float32 trên thiết bị `device`.
@@ -45,6 +46,40 @@ def get_emotion_centroid_embeddings(
 
     if device is None:
         device = next(clip_model.parameters()).device
+
+    if desc_path is None:
+        desc_path = os.path.join(BACKEND_DIR, "fer_descriptions.json")
+
+    if os.path.exists(desc_path):
+        try:
+            with open(desc_path, "r", encoding="utf-8") as f:
+                raw_data = json.load(f)
+            data_lower = {k.lower(): v for k, v in raw_data.items()}
+
+            centroids = []
+            with torch.no_grad():
+                for emo in target_emotions:
+                    prompts = data_lower.get(emo, [])
+                    if not prompts and emo == "angry":
+                        prompts = data_lower.get("anger", [])
+                    if not prompts:
+                        prompts = [f"a photo of a {emo} face"]
+                    toks = clip.tokenize(prompts, truncate=True).to(device)
+                    feats = clip_model.encode_text(toks).float()
+                    feats = feats / (feats.norm(dim=-1, keepdim=True) + 1e-7)
+                    centroid = feats.mean(dim=0, keepdim=True)
+                    centroid = centroid / (centroid.norm(dim=-1, keepdim=True) + 1e-7)
+                    centroids.append(centroid)
+
+            text_features = torch.cat(centroids, dim=0).float()
+            print(
+                f"[AI Text] Đã nạp & tính Centroid Embedding từ '{os.path.basename(desc_path)}' ({len(target_emotions)} cảm xúc x FACS, shape {list(text_features.shape)})."
+            )
+            return text_features
+        except Exception as e:
+            print(
+                f"[AI Text Warning] Lỗi nạp fer_descriptions.json ({e}), fallback về 'a photo of a {{emotion}} face'."
+            )
 
     prompts = [f"a photo of a {emo} face" for emo in target_emotions]
     toks = clip.tokenize(prompts, truncate=True).to(device)

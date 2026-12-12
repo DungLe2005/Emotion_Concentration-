@@ -1,0 +1,98 @@
+{
+    "angry": [
+        "a photo of an angry face.",
+        "a close-up of an angry person.",
+        "a portrait of someone feeling angry.",
+        "a picture of a person with an angry expression.",
+        "a candid photo of an angry human face.",
+        "a clear shot of a person looking angry.",
+        "a face showing anger.",
+        "a snapshot of someone who is angry.",
+        "a photograph capturing an angry emotion on a face.",
+        "a real-world image of an angry face."
+    ],
+    "disgust": [
+        "a photo of a disgusted face.",
+        "a close-up of a disgusted person.",
+        "a portrait of someone feeling disgust.",
+        "a picture of a person with a disgusted expression.",
+        "a candid photo of a disgusted human face.",
+        "a clear shot of a person looking disgusted.",
+        "a face showing disgust.",
+        "a snapshot of someone who is disgusted.",
+        "a photograph capturing a disgusted emotion on a face.",
+        "a real-world image of a disgusted face."
+    ],
+    "fear": [
+        "a photo of a fearful face.",
+        "a close-up of a fearful person.",
+        "a portrait of someone feeling fear.",
+        "a picture of a person with a fearful expression.",
+        "a candid photo of a frightened human face.",
+        "a clear shot of a person looking scared.",
+        "a face showing fear.",
+        "a snapshot of someone who is afraid.",
+        "a photograph capturing a fearful emotion on a face.",
+        "a real-world image of a fearful face."
+    ],
+    "happy": [
+        "a photo of a happy face.",
+        "a close-up of a happy person.",
+        "a portrait of someone feeling happy.",
+        "a picture of a person with a happy expression.",
+        "a candid photo of a happy human face.",
+        "a clear shot of a person looking happy.",
+        "a face showing happiness.",
+        "a snapshot of someone who is happy.",
+        "a photograph capturing a happy emotion on a face.",
+        "a real-world image of a happy face."
+    ],
+    "neutral": [
+        "a photo of a neutral face.",
+        "a close-up of a neutral person.",
+        "a portrait of someone with a neutral mood.",
+        "a picture of a person with a neutral expression.",
+        "a candid photo of a neutral human face.",
+        "a clear shot of a person looking neutral.",
+        "a face showing a neutral expression.",
+        "a snapshot of someone who looks neutral.",
+        "a photograph capturing a neutral emotion on a face.",
+        "a real-world image of a neutral face."
+    ],
+    "sad": [
+        "a photo of a sad face.",
+        "a close-up of a sad person.",
+        "a portrait of someone feeling sad.",
+        "a picture of a person with a sad expression.",
+        "a candid photo of a sad human face.",
+        "a clear shot of a person looking sad.",
+        "a face showing sadness.",
+        "a snapshot of someone who is sad.",
+        "a photograph capturing a sad emotion on a face.",
+        "a real-world image of a sad face."
+    ],
+    "surprise": [
+        "a photo of a surprised face.",
+        "a close-up of a surprised person.",
+        "a portrait of someone feeling surprise.",
+        "a picture of a person with a surprised expression.",
+        "a candid photo of a surprised human face.",
+        "a clear shot of a person looking surprised.",
+        "a face showing surprise.",
+        "a snapshot of someone who is surprised.",
+        "a photograph capturing a surprised emotion on a face.",
+        "a real-world image of a surprised face."
+    ],
+    "contempt": [
+        "a photo of a contemptuous face.",
+        "a close-up of a contemptuous person.",
+        "a portrait of someone feeling contempt.",
+        "a picture of a person with a contemptuous expression.",
+        "a candid photo of a contemptuous human face.",
+        "a clear shot of a person looking contemptuous.",
+        "a face showing contempt.",
+        "a snapshot of someone showing contempt.",
+        "a photograph capturing a contempt emotion on a face.",
+        "a real-world image of a contemptuous face."
+    ]
+}

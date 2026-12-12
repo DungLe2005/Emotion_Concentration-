@@ -310,6 +310,7 @@ class MultimodalLoRAModel(nn.Module):
         facial_out_dim: int = 128,
         emotions: Optional[List[str]] = None,
         fca_variant: str = "base",
+        prompt_file: Optional[str] = None,
     ):
         super().__init__()
         self.clip = clip_model
@@ -331,7 +332,12 @@ class MultimodalLoRAModel(nn.Module):
         # Tiền mã hóa ngữ nghĩa các lớp cảm xúc qua Prompt Ensembling (Centroid Embedding)
         with torch.no_grad():
             dev = next(clip_model.parameters()).device
-            t_norm = get_emotion_centroid_embeddings(clip_model, device=dev, emotions=self.emotions)
+            t_norm = get_emotion_centroid_embeddings(
+                clip_model,
+                device=dev,
+                desc_path=prompt_file,
+                emotions=self.emotions,
+            )
             self.register_buffer("cached_text_norm", t_norm)
 
         # Tầng chiếu tuyến tính riêng biệt cho nhánh Visual (512D -> 512D)
@@ -647,6 +653,7 @@ def run_training(args):
         num_classes=num_classes,
         emotions=emotions,
         fca_variant=getattr(args, "fca_variant", "base"),
+        prompt_file=getattr(args, "prompt_file", None),
     ).to(device)
 
     print(f"  - Các Blocks đã tiêm LoRA: {model.lora_info['target_blocks']}")
@@ -1396,6 +1403,12 @@ def main():
         default="base",
         choices=["base", "lightweight", "none", "cross_modal"],
         help="Biến thể nhánh Patch Attention: base (14.4M), lightweight (1.89M), cross_modal (Text-Guided ~1.4M), none (bỏ FCA)",
+    )
+    parser.add_argument(
+        "--prompt_file",
+        type=str,
+        default=None,
+        help="Đường dẫn file JSON prompt (Mặc định: backend/fer_descriptions.json)",
     )
     args = parser.parse_args()
 
