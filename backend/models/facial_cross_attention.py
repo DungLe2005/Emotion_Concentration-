@@ -1,18 +1,3 @@
-"""
-Facial Query Cross-Attention Module for Emotion Recognition.
-
-Nâng cấp Hướng A (DETR-style Learnable Facial Keypoint Queries Cross-Attention):
-- 32 Learnable Queries bao phủ chi tiết toàn bộ các vùng cơ mặt.
-- Stack 2 tầng Transformer Decoder:
-  + Self-Attention giữa các Queries: Học quan hệ không gian/hình học tương quan giữa các vùng biểu cảm.
-  + Cross-Attention vào CLIP Patch Tokens: Truy vấn thông tin biến dạng biểu cảm từ 49 (ViT-B/32) hoặc 196 (ViT-B/16) patches của CLIP.
-  + Feed-Forward Network (FFN) với GELU activation.
-- Kiến trúc Pre-LN (LayerNorm trước Attention/FFN) đảm bảo gradient flow cực kỳ ổn định, chống triệt để NaN overflow.
-- Attentive Query Pooling: Học trọng số quan trọng động của từng query thay vì mean pooling đơn thuần.
-- Chiếu ra 128D biểu diễn cấu trúc vi biểu cảm sâu (Deep Facial Deformation Representation), mở rộng nút thắt cổ chai 25D trước đây.
-- Tổng kích thước đặc trưng chuẩn 647D (512D Visual + 7D Text + 128D Facial CA), trực tiếp làm đầu vào cho Classifier Head.
-"""
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -240,125 +225,117 @@ class FacialQueryCrossAttention(nn.Module):
 
 class CrossModalPatchAttention(nn.Module):
     """
-    Text-Guided Cross-Modal Patch Attention (Nhẹ ~1.4M params, thay thế 32 queries dò mù):
-    - Query (Q): Nhúng văn bản mô tả Action Units của các lớp cảm xúc [num_classes, 512] -> [B, num_classes, decoder_dim]
-    - Key/Value (K, V): Patch Tokens không gian của CLIP ViT [B, N_patches, 768] -> [B, N_patches, decoder_dim]
-    - Cho phép từng lớp cảm xúc chủ động truy vấn các vùng cơ mặt cục bộ tương ứng với mô tả FACS,
-      đồng thời hỗ trợ trả về Attention Map [B, num_classes, N_patches] để trực quan hóa.
+    Text-Guided Cross-Modal Patch Attention (v2 — giữ nguyên không gian 512D của CLIP & danh tính lớp):
+    1. Nhận patch_tokens_512 đã được chiếu qua chính `clip.visual.proj` (768 -> 512) và L2-normalize,
+       nên Patch Tokens [B, N, 512] và Text Embeddings [C, 512] nằm CÙNG không gian căn chỉnh ảnh-chữ của CLIP.
+    2. Thực hiện Cross-Attention trực tiếp trong không gian 512D (không dùng kv_proj/q_proj ngẫu nhiên).
+    3. KHÔNG gộp chung `sum(q * pool_w)` làm mất danh tính lớp:
+       - Mỗi query lớp c xuất ra 1 logit cục bộ riêng (Query2Label-style): `local_logits [B, C]`.
+       - Chiếu gọn từng lớp [B, C, per_cls_dim] rồi flatten giữ nguyên thứ tự lớp -> [B, C * per_cls_dim].
+       - Ghép [local_logits, flattened_cls_feats] -> [B, C * (per_cls_dim + 1)].
     """
 
     def __init__(
         self,
-        visual_dim: int = 768,
-        text_dim: int = 512,
+        embed_dim: int = 512,
         num_classes: int = 7,
-        decoder_dim: int = 256,
-        num_heads: int = 4,
-        num_layers: int = 2,
-        out_dim: int = 128,
+        num_heads: int = 8,
+        per_cls_dim: int = 16,
         dropout: float = 0.1,
     ):
         super().__init__()
-        self.visual_dim = visual_dim
-        self.text_dim = text_dim
+        self.embed_dim = embed_dim
         self.num_classes = num_classes
-        self.decoder_dim = decoder_dim
-        self.num_layers = num_layers
-        self.out_dim = out_dim
+        self.per_cls_dim = per_cls_dim
+        self.out_dim = num_classes * (per_cls_dim + 1)
 
-        # Chiếu Patch Tokens (768 -> 256) và Text Embeddings (512 -> 256) về cùng không gian
-        self.kv_proj = nn.Sequential(
-            nn.Linear(visual_dim, decoder_dim),
-            nn.LayerNorm(decoder_dim),
+        # Độ lệch thích ứng nhỏ khởi tạo 0 để giữ nguyên điểm neo ngữ nghĩa CLIP ban đầu
+        self.query_bias = nn.Parameter(torch.zeros(1, num_classes, embed_dim))
+
+        # 1 tầng Cross-Attention + FFN trực tiếp trong không gian 512D (Pre-LN)
+        self.norm_q = nn.LayerNorm(embed_dim)
+        self.norm_kv = nn.LayerNorm(embed_dim)
+        self.cross_attn = nn.MultiheadAttention(
+            embed_dim=embed_dim,
+            num_heads=num_heads,
+            dropout=dropout,
+            batch_first=True,
         )
-        self.q_proj = nn.Sequential(
-            nn.Linear(text_dim, decoder_dim),
-            nn.LayerNorm(decoder_dim),
-        )
-        # Độ lệch thích ứng nhỏ giúp Query văn bản điều chỉnh nhẹ sang miền khuôn mặt
-        self.query_bias = nn.Parameter(torch.zeros(1, num_classes, decoder_dim))
-
-        # Các tầng Cross-Attention + FFN (Pre-LN)
-        self.layers = nn.ModuleList([
-            nn.ModuleDict({
-                "norm_q": nn.LayerNorm(decoder_dim),
-                "norm_kv": nn.LayerNorm(decoder_dim),
-                "cross_attn": nn.MultiheadAttention(
-                    embed_dim=decoder_dim,
-                    num_heads=num_heads,
-                    dropout=dropout,
-                    batch_first=True,
-                ),
-                "norm_ffn": nn.LayerNorm(decoder_dim),
-                "ffn": nn.Sequential(
-                    nn.Linear(decoder_dim, decoder_dim * 2),
-                    nn.GELU(),
-                    nn.Dropout(dropout),
-                    nn.Linear(decoder_dim * 2, decoder_dim),
-                    nn.Dropout(dropout),
-                ),
-            })
-            for _ in range(num_layers)
-        ])
-
-        self.norm_out = nn.LayerNorm(decoder_dim)
-        self.pool_attn = nn.Linear(decoder_dim, 1)
-
-        proj_hidden_dim = min(decoder_dim, 256)
-        self.proj_head = nn.Sequential(
-            nn.Linear(decoder_dim, proj_hidden_dim),
-            nn.LayerNorm(proj_hidden_dim),
+        self.norm_ffn = nn.LayerNorm(embed_dim)
+        self.ffn = nn.Sequential(
+            nn.Linear(embed_dim, embed_dim),
             nn.GELU(),
             nn.Dropout(dropout),
-            nn.Linear(proj_hidden_dim, out_dim),
-            nn.LayerNorm(out_dim),
+            nn.Linear(embed_dim, embed_dim),
+            nn.Dropout(dropout),
+        )
+        self.norm_out = nn.LayerNorm(embed_dim)
+
+        # Query2Label-style per-class logit head (giữ riêng trọng số cho từng lớp c)
+        self.cls_weight = nn.Parameter(torch.empty(num_classes, embed_dim))
+        nn.init.normal_(self.cls_weight, std=0.02)
+        self.cls_bias = nn.Parameter(torch.zeros(num_classes))
+
+        # Chiếu gọn từng lớp rồi flatten giữ nguyên danh tính từng lớp
+        self.per_cls_proj = nn.Sequential(
+            nn.Linear(embed_dim, per_cls_dim),
+            nn.LayerNorm(per_cls_dim),
+            nn.GELU(),
         )
 
     def forward(
         self,
-        patch_tokens: torch.Tensor,
+        patch_tokens_512: torch.Tensor,
         text_embeds: torch.Tensor,
+        return_logits: bool = False,
         return_attn: bool = False,
     ):
         """
         Args:
-            patch_tokens: [B, N_patches, 768]
-            text_embeds:  [num_classes, 512] hoặc [B, num_classes, 512]
-            return_attn:  Nếu True, trả về thêm attn_weights [B, num_classes, N_patches]
+            patch_tokens_512: [B, N_patches, 512] (đã chiếu qua clip.visual.proj)
+            text_embeds:      [num_classes, 512] hoặc [B, num_classes, 512] (đã L2-normalize)
+            return_logits:    Nếu True, trả về thêm local_logits [B, num_classes]
+            return_attn:      Nếu True, trả về thêm attn_weights [B, num_classes, N_patches]
         """
-        B = patch_tokens.shape[0]
-        kv = self.kv_proj(patch_tokens)  # [B, N_patches, decoder_dim]
+        B = patch_tokens_512.shape[0]
+        kv = F.normalize(patch_tokens_512.float(), dim=-1, eps=1e-6)  # [B, N_patches, 512]
 
         if text_embeds.dim() == 2:
             t_in = text_embeds.unsqueeze(0).expand(B, -1, -1)
         else:
             t_in = text_embeds
-        q = self.q_proj(t_in.to(device=patch_tokens.device, dtype=patch_tokens.dtype))
-        q = q + self.query_bias
+        t_in = F.normalize(t_in.to(device=kv.device, dtype=kv.dtype), dim=-1, eps=1e-6)
 
-        last_attn = None
-        for layer in self.layers:
-            q_norm = layer["norm_q"](q)
-            kv_norm = layer["norm_kv"](kv)
-            ca_out, attn_w = layer["cross_attn"](
-                q_norm,
-                kv_norm,
-                kv_norm,
-                need_weights=True,
-                average_attn_weights=True,
-            )
-            q = q + ca_out
-            q = q + layer["ffn"](layer["norm_ffn"](q))
-            last_attn = attn_w
+        q = t_in + self.query_bias  # [B, C, 512]
 
-        q = self.norm_out(q)  # [B, num_classes, decoder_dim]
-        pool_w = F.softmax(self.pool_attn(q), dim=1)  # [B, num_classes, 1]
-        x_pooled = torch.sum(q * pool_w, dim=1)       # [B, decoder_dim]
-        facial_features = self.proj_head(x_pooled)    # [B, out_dim]
+        q_norm = self.norm_q(q)
+        kv_norm = self.norm_kv(kv)
+        ca_out, attn_w = self.cross_attn(
+            q_norm,
+            kv_norm,
+            kv_norm,
+            need_weights=True,
+            average_attn_weights=True,
+        )
+        q = q + ca_out
+        q = q + self.ffn(self.norm_ffn(q))
+        q = self.norm_out(q)  # [B, C, 512]
 
+        # 1. Per-class local logits [B, C]
+        local_logits = (q * self.cls_weight.unsqueeze(0)).sum(dim=-1) + self.cls_bias
+
+        # 2. Identity-preserving flattened class features [B, C * per_cls_dim]
+        cls_feats = self.per_cls_proj(q).reshape(B, -1)
+
+        # 3. Ghép [local_logits, cls_feats] giữ nguyên danh tính từng lớp
+        facial_features = torch.cat([local_logits, cls_feats], dim=1)  # [B, C * (per_cls_dim + 1)]
+
+        outputs = [facial_features]
+        if return_logits:
+            outputs.append(local_logits)
         if return_attn:
-            return facial_features, last_attn
-        return facial_features
+            outputs.append(attn_w)
+        return tuple(outputs) if len(outputs) > 1 else facial_features
 
 
 def get_fca_ablation_variants() -> List[Dict[str, Any]]:

@@ -345,7 +345,7 @@ def load_model_for_eval(
                 fca_variant = ckpt["fca_variant"]
             elif ckpt.get("facial_cross_attn") is None:
                 fca_variant = "none"
-            elif "q_proj.0.weight" in ckpt.get("facial_cross_attn", {}):
+            elif "cls_weight" in ckpt.get("facial_cross_attn", {}) or "q_proj.0.weight" in ckpt.get("facial_cross_attn", {}):
                 fca_variant = "cross_modal"
             elif "in_proj.0.weight" in ckpt.get("facial_cross_attn", {}):
                 fca_variant = "lightweight"

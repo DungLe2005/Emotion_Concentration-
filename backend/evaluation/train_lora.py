@@ -337,20 +337,18 @@ class MultimodalLoRAModel(nn.Module):
         # Tầng chiếu tuyến tính riêng biệt cho nhánh Visual (512D -> 512D)
         self.visual_proj = VisualProjection(in_dim=512, out_dim=512, dropout=0.1)
 
-        # Facial Query Cross-Attention / Cross-Modal Patch Attention
+        # Facial Query Cross-Attention / Cross-Modal Patch Attention (v2)
         if self.fca_variant == "none":
             self.facial_cross_attn = None
         elif self.fca_variant == "cross_modal":
             self.facial_cross_attn = CrossModalPatchAttention(
-                visual_dim=768,
-                text_dim=512,
+                embed_dim=512,
                 num_classes=self.num_classes,
-                decoder_dim=256,
-                num_heads=4,
-                num_layers=2,
-                out_dim=self.facial_out_dim,
+                num_heads=8,
+                per_cls_dim=16,
                 dropout=0.1,
             )
+            self.facial_out_dim = self.facial_cross_attn.out_dim
         elif self.fca_variant == "lightweight":
             self.facial_cross_attn = FacialQueryCrossAttention(
                 embed_dim=768,
@@ -371,11 +369,11 @@ class MultimodalLoRAModel(nn.Module):
                 dropout=0.1,
             )
 
-        # Classifier Head nhận vector: [512D Visual + num_classes Text (+ 128D Facial CA)]
+        # Classifier Head nhận vector: [512D Visual + num_classes Text (+ facial_out_dim)]
         total_dim = 512 + self.num_classes + self.facial_out_dim
         self.head = EmotionMLP(input_dim=total_dim, num_classes=self.num_classes)
 
-    def forward(self, images: torch.Tensor) -> torch.Tensor:
+    def forward(self, images: torch.Tensor, return_aux: bool = False):
         # 1. Trích xuất đồng thời global visual (512D) và spatial patch tokens (49/196, 768D)
         img_feats, patch_tokens = extract_clip_visual_and_patches(
             self.clip.visual, images
@@ -392,9 +390,20 @@ class MultimodalLoRAModel(nn.Module):
         )
 
         # 4. Facial / Cross-Modal Patch Attention (nếu bật)
+        aux_logits = None
         if self.facial_cross_attn is not None:
             if self.fca_variant == "cross_modal":
-                h_facial = self.facial_cross_attn(patch_tokens, self.cached_text_norm)
+                # Chiếu patch_tokens qua chính clip.visual.proj (768 -> 512) để cùng không gian với text
+                v_proj = getattr(self.clip.visual, "proj", None)
+                if v_proj is not None:
+                    patch_512 = patch_tokens @ v_proj.to(
+                        device=patch_tokens.device, dtype=patch_tokens.dtype
+                    )
+                else:
+                    patch_512 = patch_tokens
+                h_facial, aux_logits = self.facial_cross_attn(
+                    patch_512, self.cached_text_norm, return_logits=True
+                )
             else:
                 h_facial = self.facial_cross_attn(patch_tokens)
             combined = torch.cat([h_vis, prompt_sims, h_facial], dim=1)
@@ -403,6 +412,8 @@ class MultimodalLoRAModel(nn.Module):
 
         # 5. Dự đoán logits qua Baseline EmotionMLP
         logits = self.head(combined)
+        if return_aux:
+            return logits, aux_logits
         return logits
 
 
@@ -961,16 +972,20 @@ def run_training(args):
 
             if scaler is not None:
                 with torch.amp.autocast("cuda"):
-                    logits = model(imgs)
+                    logits, aux_logits = model(imgs, return_aux=True)
                     loss = criterion(logits, lbls)
+                    if aux_logits is not None:
+                        loss = loss + 0.3 * criterion(aux_logits, lbls)
                 scaler.scale(loss).backward()
                 scaler.unscale_(optimizer)
                 torch.nn.utils.clip_grad_norm_(all_trainable_params, max_norm=1.0)
                 scaler.step(optimizer)
                 scaler.update()
             else:
-                logits = model(imgs)
+                logits, aux_logits = model(imgs, return_aux=True)
                 loss = criterion(logits, lbls)
+                if aux_logits is not None:
+                    loss = loss + 0.3 * criterion(aux_logits, lbls)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(all_trainable_params, max_norm=1.0)
                 optimizer.step()

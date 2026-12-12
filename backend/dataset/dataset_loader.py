@@ -18,17 +18,11 @@ FERPLUS_8_EMOTIONS = ["angry", "disgust", "fear", "happy", "neutral", "sad", "su
 FERPLUS_8_LABEL_TO_IDX = {emotion: idx for idx, emotion in enumerate(FERPLUS_8_EMOTIONS)}
 
 DEFAULT_EMOTION_PROMPTS = [
-    "a face with an angry expression, furrowed eyebrows and intense glare",  # 0: angry
-    "a face showing disgust, wrinkled nose and raised upper lip",  # 1: disgust
-    "a fearful frightened face with wide eyes and open mouth",  # 2: fear
-    "a happy smiling cheerful face with open smile",  # 3: happy
-    "a neutral calm relaxed face with a plain expression",  # 4: neutral
-    "a sad sorrowful face with downturned lips and gloomy eyes",  # 5: sad
-    "a shocked surprised face with raised eyebrows and gasping mouth",  # 6: surprise
+    f"a photo of a {emo} face" for emo in STANDARD_EMOTIONS
 ]
 
 EXTRA_EMOTION_PROMPTS = {
-    "contempt": "a face showing contempt, asymmetrical smirk with one raised lip corner and skeptical gaze",
+    "contempt": "a photo of a contempt face",
 }
 
 
@@ -39,12 +33,8 @@ def get_emotion_centroid_embeddings(
     emotions: Optional[List[str]] = None,
 ) -> torch.Tensor:
     """
-    Tính toán vector biểu diễn ngữ nghĩa chuẩn hóa (N_classes, 512) cho danh sách cảm xúc:
-    Nếu có file fer_descriptions.json (mô tả Action Units chi tiết sinh bởi LLM):
-      -> Sử dụng kỹ thuật Prompt Ensembling (Centroid Embedding - CuPL CVPR 2023):
-         Mã hóa toàn bộ các câu mô tả vi biểu cảm cho từng cảm xúc, tính trung bình cộng (Centroid)
-         và L2-normalize lại. Cho ra mỏ neo ngữ nghĩa cực kỳ vững chắc, bao phủ đầy đủ các Action Units.
-    Nếu không có -> Fallback về prompt đơn lẻ mặc định.
+    Tính toán vector biểu diễn ngữ nghĩa chuẩn hóa (N_classes, 512) cho danh sách cảm xúc
+    theo cấu trúc prompt thống nhất: "a photo of a {emotion} face".
 
     Returns:
         torch.Tensor hình dạng (len(emotions), 512) kiểu float32 trên thiết bị `device`.
@@ -56,56 +46,14 @@ def get_emotion_centroid_embeddings(
     if device is None:
         device = next(clip_model.parameters()).device
 
-    if desc_path is None:
-        desc_path = os.path.join(BACKEND_DIR, "fer_descriptions.json")
-
-    default_prompt_map = {
-        emo: DEFAULT_EMOTION_PROMPTS[i]
-        for i, emo in enumerate(STANDARD_EMOTIONS)
-    }
-    default_prompt_map.update(EXTRA_EMOTION_PROMPTS)
-
-    if os.path.exists(desc_path):
-        try:
-            with open(desc_path, "r", encoding="utf-8") as f:
-                raw_data = json.load(f)
-            data_lower = {k.lower(): v for k, v in raw_data.items()}
-
-            centroids = []
-            with torch.no_grad():
-                for emo in target_emotions:
-                    prompts = data_lower.get(emo, [])
-                    if not prompts and emo == "angry":
-                        prompts = data_lower.get("anger", [])
-                    if not prompts:
-                        prompts = [default_prompt_map.get(emo, f"a face showing {emo} expression")]
-                    toks = clip.tokenize(prompts, truncate=True).to(device)
-                    feats = clip_model.encode_text(toks).float()
-                    feats = feats / (feats.norm(dim=-1, keepdim=True) + 1e-7)
-                    centroid = feats.mean(dim=0, keepdim=True)
-                    centroid = centroid / (centroid.norm(dim=-1, keepdim=True) + 1e-7)
-                    centroids.append(centroid)
-
-            text_features = torch.cat(centroids, dim=0).float()
-            print(
-                f"[AI Text] 🎯 Đã nạp & tính Centroid Embedding từ '{os.path.basename(desc_path)}' ({len(target_emotions)} cảm xúc, shape {list(text_features.shape)})!"
-            )
-            return text_features
-        except Exception as e:
-            print(
-                f"[AI Text Warning] Lỗi nạp fer_descriptions.json ({e}), chuyển sang prompt mặc định."
-            )
-
-    # Fallback mặc định
-    fallback_prompts = [
-        default_prompt_map.get(emo, f"a face showing {emo} expression")
-        for emo in target_emotions
-    ]
-    toks = clip.tokenize(fallback_prompts).to(device)
+    prompts = [f"a photo of a {emo} face" for emo in target_emotions]
+    toks = clip.tokenize(prompts, truncate=True).to(device)
     with torch.no_grad():
         feats = clip_model.encode_text(toks).float()
         text_features = (feats / (feats.norm(dim=-1, keepdim=True) + 1e-7)).float()
-    print(f"[AI Text] Đã tạo text features chuẩn từ {len(target_emotions)} câu prompt mặc định ({len(target_emotions)}, 512).")
+    print(
+        f"[AI Text] Đã mã hóa {len(target_emotions)} prompt theo mẫu 'a photo of a {{emotion}} face' (shape {list(text_features.shape)})."
+    )
     return text_features
 
 
