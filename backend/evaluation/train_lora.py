@@ -76,6 +76,7 @@ from models.clip_lora import (
     extract_lora_state_dict,
     load_lora_state_dict,
 )
+from models.coop_prompt import CoOpPromptLearner
 
 # CLIP Chuẩn hóa hình ảnh (Normalizing constants)
 CLIP_MEAN = (0.48145466, 0.4578275, 0.40821073)
@@ -311,12 +312,14 @@ class MultimodalLoRAModel(nn.Module):
         emotions: Optional[List[str]] = None,
         fca_variant: str = "base",
         prompt_file: Optional[str] = None,
+        use_coop: bool = False,
     ):
         super().__init__()
         self.clip = clip_model
         self.emotions = emotions or (FERPLUS_8_EMOTIONS if num_classes == 8 else STANDARD_EMOTIONS)
         self.num_classes = len(self.emotions)
         self.fca_variant = fca_variant.lower()
+        self.use_coop = use_coop
         self.facial_out_dim = 0 if self.fca_variant == "none" else facial_out_dim
 
         # Tiêm LoRA vào nhánh Visual của CLIP
@@ -329,16 +332,24 @@ class MultimodalLoRAModel(nn.Module):
             enable_mlp_lora=True,
         )
 
-        # Tiền mã hóa ngữ nghĩa các lớp cảm xúc qua Prompt Ensembling (Centroid Embedding)
-        with torch.no_grad():
-            dev = next(clip_model.parameters()).device
-            t_norm = get_emotion_centroid_embeddings(
-                clip_model,
-                device=dev,
-                desc_path=prompt_file,
-                emotions=self.emotions,
+        # Tiền mã hóa ngữ nghĩa (cố định) HOẶC dùng CoOpPromptLearner (học được)
+        if self.use_coop:
+            self.prompt_learner = CoOpPromptLearner(
+                classnames=self.emotions,
+                clip_model=self.clip,
             )
-            self.register_buffer("cached_text_norm", t_norm)
+            self.register_buffer("cached_text_norm", torch.zeros(self.num_classes, 512))
+        else:
+            self.prompt_learner = None
+            with torch.no_grad():
+                dev = next(clip_model.parameters()).device
+                t_norm = get_emotion_centroid_embeddings(
+                    clip_model,
+                    device=dev,
+                    desc_path=prompt_file,
+                    emotions=self.emotions,
+                )
+                self.register_buffer("cached_text_norm", t_norm)
 
         # Tầng chiếu tuyến tính riêng biệt cho nhánh Visual (512D -> 512D)
         self.visual_proj = VisualProjection(in_dim=512, out_dim=512, dropout=0.1)
@@ -389,11 +400,17 @@ class MultimodalLoRAModel(nn.Module):
         # 2. Chiếu tuyến tính nhánh Visual (512D)
         h_vis = self.visual_proj(img_feats)
 
-        # 3. Tính tương đồng ngữ nghĩa với Prompt Text
-        prompt_sims = (
-            img_norm
-            @ self.cached_text_norm.to(device=img_norm.device, dtype=img_norm.dtype).T
-        )
+        # 3. Tính tương đồng ngữ nghĩa với Prompt Text (động nếu dùng CoOp, tĩnh nếu không)
+        if self.prompt_learner is not None:
+            text_norm = self.prompt_learner(self.clip).to(
+                device=img_norm.device, dtype=img_norm.dtype
+            )
+        else:
+            text_norm = self.cached_text_norm.to(
+                device=img_norm.device, dtype=img_norm.dtype
+            )
+
+        prompt_sims = img_norm @ text_norm.T
 
         # 4. Facial / Cross-Modal Patch Attention (nếu bật)
         aux_logits = None
@@ -408,7 +425,7 @@ class MultimodalLoRAModel(nn.Module):
                 else:
                     patch_512 = patch_tokens
                 h_facial, aux_logits = self.facial_cross_attn(
-                    patch_512, self.cached_text_norm, return_logits=True
+                    patch_512, text_norm, return_logits=True
                 )
             else:
                 h_facial = self.facial_cross_attn(patch_tokens)
@@ -654,17 +671,20 @@ def run_training(args):
         emotions=emotions,
         fca_variant=getattr(args, "fca_variant", "base"),
         prompt_file=getattr(args, "prompt_file", None),
+        use_coop=getattr(args, "use_coop", False),
     ).to(device)
 
     print(f"  - Các Blocks đã tiêm LoRA: {model.lora_info['target_blocks']}")
     print(f"  - Tổng số tham số LoRA: {model.lora_info['total_lora_params']:,}")
-    print(f"  - Biến thể FCA: {model.fca_variant} (out_dim={model.facial_out_dim})")
+    print(f"  - Biến thể FCA: {model.fca_variant} (out_dim={model.facial_out_dim}) | CoOp Prompt: {model.use_coop}")
 
     # Đếm số tham số trainable
     lora_params = get_lora_parameters(model.clip)
     adapter_params = list(model.visual_proj.parameters()) + list(model.head.parameters())
     if model.facial_cross_attn is not None:
         adapter_params += list(model.facial_cross_attn.parameters())
+    if model.prompt_learner is not None:
+        adapter_params += list(model.prompt_learner.parameters())
     all_trainable_params = lora_params + adapter_params
     num_trainable_params = sum(p.numel() for p in all_trainable_params)
     total_params = sum(p.numel() for p in model.parameters())
@@ -843,6 +863,12 @@ def run_training(args):
                             print(
                                 f"  ⚠️ Checkpoint có kích thước FacialCrossAttn cũ không khớp kiến trúc 128D ({e})"
                             )
+                    if ckpt.get("prompt_learner") is not None and model.prompt_learner is not None:
+                        try:
+                            model.prompt_learner.load_state_dict(ckpt["prompt_learner"])
+                            print("  ✅ Đã phục hồi CoOpPromptLearner.")
+                        except Exception as e:
+                            print(f"  ⚠️ Không thể nạp CoOpPromptLearner ({e})")
                     if "head" in ckpt:
                         try:
                             model.head.load_state_dict(ckpt["head"])
@@ -924,6 +950,8 @@ def run_training(args):
             "visual_proj": model.visual_proj.state_dict(),
             "facial_cross_attn": model.facial_cross_attn.state_dict() if model.facial_cross_attn is not None else None,
             "fca_variant": model.fca_variant,
+            "use_coop": model.use_coop,
+            "prompt_learner": model.prompt_learner.state_dict() if model.prompt_learner is not None else None,
             "head": model.head.state_dict(),
             "optimizer": optimizer.state_dict(),
             "scheduler": scheduler.state_dict() if scheduler else None,
@@ -1173,6 +1201,11 @@ def run_training(args):
                     model.facial_cross_attn.load_state_dict(ckpt["facial_cross_attn"])
                 except Exception:
                     pass
+            if ckpt.get("prompt_learner") is not None and model.prompt_learner is not None:
+                try:
+                    model.prompt_learner.load_state_dict(ckpt["prompt_learner"])
+                except Exception:
+                    pass
             if "head" in ckpt:
                 try:
                     model.head.load_state_dict(ckpt["head"])
@@ -1409,6 +1442,11 @@ def main():
         type=str,
         default=None,
         help="Đường dẫn file JSON prompt (Mặc định: backend/fer_descriptions.json)",
+    )
+    parser.add_argument(
+        "--use_coop",
+        action="store_true",
+        help="Bật CoOp-style learnable context prompts (khởi tạo từ cụm từ tự nhiên, tối ưu qua CLIP Text Encoder đóng băng)",
     )
     args = parser.parse_args()
 

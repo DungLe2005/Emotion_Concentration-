@@ -331,6 +331,7 @@ def load_model_for_eval(
     ckpt = None
     emotions = STANDARD_EMOTIONS
     fca_variant = "base"
+    use_coop = False
     if target_ckpt and os.path.exists(target_ckpt):
         print(f"👉 Đọc metadata checkpoint từ: {target_ckpt}")
         try:
@@ -349,6 +350,7 @@ def load_model_for_eval(
                 fca_variant = "cross_modal"
             elif "in_proj.0.weight" in ckpt.get("facial_cross_attn", {}):
                 fca_variant = "lightweight"
+            use_coop = bool(ckpt.get("use_coop", False))
         except Exception as e:
             print(f"⚠️ Lỗi đọc trước checkpoint ({e})")
 
@@ -362,9 +364,10 @@ def load_model_for_eval(
         facial_out_dim=128,
         emotions=emotions,
         fca_variant=fca_variant,
+        use_coop=use_coop,
     ).to(device_obj)
 
-    ckpt_meta = {"num_classes": len(emotions), "emotions": emotions, "fca_variant": fca_variant}
+    ckpt_meta = {"num_classes": len(emotions), "emotions": emotions, "fca_variant": fca_variant, "use_coop": use_coop}
     if ckpt is not None:
         try:
             if "lora_state_dict" in ckpt:
@@ -373,6 +376,8 @@ def load_model_for_eval(
                 model.visual_proj.load_state_dict(ckpt["visual_proj"])
             if ckpt.get("facial_cross_attn") is not None and model.facial_cross_attn is not None:
                 model.facial_cross_attn.load_state_dict(ckpt["facial_cross_attn"])
+            if ckpt.get("prompt_learner") is not None and model.prompt_learner is not None:
+                model.prompt_learner.load_state_dict(ckpt["prompt_learner"])
             if "head" in ckpt:
                 model.head.load_state_dict(ckpt["head"])
             ckpt_meta.update({
