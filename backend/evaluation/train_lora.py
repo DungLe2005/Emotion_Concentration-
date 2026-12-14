@@ -440,6 +440,30 @@ class MultimodalLoRAModel(nn.Module):
         return logits
 
 
+def set_seed(seed: int = 42):
+    """Khóa toàn bộ random, numpy, torch, cuda và cuDNN để tái lập thực nghiệm."""
+    import random
+
+    random.seed(seed)
+    os.environ["PYTHONHASHSEED"] = str(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed(seed)
+        torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+
+
+def seed_worker(worker_id: int):
+    """Khởi tạo seed tất định cho từng DataLoader worker (torchvision transforms)."""
+    import random
+
+    worker_seed = torch.initial_seed() % (2**32)
+    np.random.seed(worker_seed)
+    random.seed(worker_seed)
+
+
 def make_warmup_cosine_scheduler(
     optimizer: optim.Optimizer,
     total_steps: int,
@@ -502,11 +526,15 @@ def load_clip_backbone(
 
 
 def run_training(args):
+    seed = getattr(args, "seed", 42)
+    set_seed(seed)
+
     print("=" * 80)
     print("🚀 BẮT ĐẦU HUẤN LUYỆN CLIP VỚI LoRA (LOW-RANK ADAPTATION)")
     print("=" * 80)
 
     device = torch.device(args.device if torch.cuda.is_available() else "cpu")
+    print(f"  - Random Seed (Khóa toàn cục): {seed}")
     print(f"  - Thiết bị tính toán: {device}")
     print(f"  - Tập dữ liệu mục tiêu: {args.dataset}")
     print(f"  - LoRA Target Blocks: {args.lora_blocks}")
@@ -560,7 +588,7 @@ def run_training(args):
             raw_train_labels,
             test_size=args.val_ratio,
             stratify=raw_train_labels,
-            random_state=42,
+            random_state=seed,
         )
         print(
             f"  - Cơ chế Split: Stratified Split {args.val_ratio * 100:.1f}% từ Train sang Validation (Chống rò rỉ 100%):"
@@ -612,18 +640,12 @@ def run_training(args):
         else None
     )
 
-    train_loader = DataLoader(
-        train_ds,
-        batch_size=args.batch_size,
-        shuffle=True,
-        num_workers=args.workers,
-        pin_memory=True,
-    )
     val_loader = DataLoader(
         val_ds,
         batch_size=args.batch_size,
         shuffle=False,
         num_workers=args.workers,
+        worker_init_fn=seed_worker,
         pin_memory=True,
     )
     test_loader = (
@@ -632,6 +654,7 @@ def run_training(args):
             batch_size=args.batch_size,
             shuffle=False,
             num_workers=args.workers,
+            worker_init_fn=seed_worker,
             pin_memory=True,
         )
         if test_ds
@@ -981,15 +1004,16 @@ def run_training(args):
         total_train_loss = 0.0
         batches_run = 0
 
-        # Dùng generator cố định theo epoch để có thể resume đúng step giữa chừng
+        # Dùng generator cố định theo seed + epoch để tái lập & resume đúng step giữa chừng
         ep_generator = torch.Generator()
-        ep_generator.manual_seed(42 + epoch)
+        ep_generator.manual_seed(seed + epoch)
         epoch_train_loader = DataLoader(
             train_ds,
             batch_size=args.batch_size,
             shuffle=True,
             generator=ep_generator,
             num_workers=args.workers,
+            worker_init_fn=seed_worker,
             pin_memory=True,
         )
 
@@ -1447,6 +1471,12 @@ def main():
         "--use_coop",
         action="store_true",
         help="Bật CoOp-style learnable context prompts (khởi tạo từ cụm từ tự nhiên, tối ưu qua CLIP Text Encoder đóng băng)",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help="Random seed cố định cho random, numpy, torch, cuda và DataLoader (Mặc định: 42)",
     )
     args = parser.parse_args()
 

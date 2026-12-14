@@ -142,7 +142,6 @@ class FacialQueryCrossAttention(nn.Module):
         self.num_layers = num_layers
         self.out_dim = out_dim
 
-        # Chiếu nút thắt cổ chai nếu decoder_dim < embed_dim (Ví dụ: 768 -> 256)
         if self.decoder_dim != self.embed_dim:
             self.in_proj = nn.Sequential(
                 nn.Linear(embed_dim, self.decoder_dim),
@@ -151,7 +150,6 @@ class FacialQueryCrossAttention(nn.Module):
         else:
             self.in_proj = nn.Identity()
 
-        # 32 Learnable Queries đại diện tiềm ẩn cho các vùng giải phẫu cơ mặt
         self.queries = nn.Parameter(torch.randn(1, num_queries, self.decoder_dim) * 0.02)
 
         # Transformer Decoder Layers
