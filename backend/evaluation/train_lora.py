@@ -1237,16 +1237,29 @@ def run_training(args):
                     pass
 
         model.eval()
+        use_tta = getattr(args, "tta", False)
         test_preds, test_targets = [], []
         with torch.no_grad():
-            for imgs, lbls in safe_tqdm(test_loader, desc="Testing"):
+            for imgs, lbls in safe_tqdm(test_loader, desc=f"Testing{'+TTA' if use_tta else ''}"):
                 imgs = imgs.to(device, non_blocking=True)
                 if scaler is not None:
                     with torch.amp.autocast("cuda"):
                         logits = model(imgs)
+                        if use_tta:
+                            logits_flip = model(torch.flip(imgs, dims=[3]))
                 else:
                     logits = model(imgs)
-                preds = torch.argmax(logits, dim=-1)
+                    if use_tta:
+                        logits_flip = model(torch.flip(imgs, dims=[3]))
+
+                if use_tta:
+                    probs = 0.5 * (
+                        F.softmax(logits.float(), dim=-1)
+                        + F.softmax(logits_flip.float(), dim=-1)
+                    )
+                    preds = torch.argmax(probs, dim=-1)
+                else:
+                    preds = torch.argmax(logits, dim=-1)
                 test_preds.extend(preds.cpu().numpy())
                 test_targets.extend(lbls.numpy())
 
@@ -1477,6 +1490,11 @@ def main():
         type=int,
         default=42,
         help="Random seed cố định cho random, numpy, torch, cuda và DataLoader (Mặc định: 42)",
+    )
+    parser.add_argument(
+        "--tta",
+        action="store_true",
+        help="Bật Horizontal Flip Test-Time Augmentation khi đánh giá cuối trên Test Set",
     )
     args = parser.parse_args()
 

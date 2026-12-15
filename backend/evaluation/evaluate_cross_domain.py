@@ -412,6 +412,7 @@ def evaluate_single_dataset(
     device: str = "cuda",
     fp16: bool = True,
     desc: str = "Eval",
+    tta: bool = False,
 ) -> Dict:
     """Đánh giá mô hình trên một tập dữ liệu và tính toán đầy đủ các chỉ số."""
     device_obj = torch.device(device if torch.cuda.is_available() and "cuda" in device else "cpu")
@@ -427,7 +428,7 @@ def evaluate_single_dataset(
     all_preds = []
     all_targets = []
 
-    pbar = safe_tqdm(loader, desc=f"Kiểm thử [{desc}] ({len(dataset)} ảnh)")
+    pbar = safe_tqdm(loader, desc=f"Kiểm thử [{desc}{'+TTA' if tta else ''}] ({len(dataset)} ảnh)")
     t0 = time.time()
     with torch.no_grad():
         for imgs, lbls in pbar:
@@ -435,9 +436,21 @@ def evaluate_single_dataset(
             if fp16 and device_obj.type == "cuda":
                 with torch.amp.autocast("cuda"):
                     logits = model(imgs)
+                    if tta:
+                        logits_flip = model(torch.flip(imgs, dims=[3]))
             else:
                 logits = model(imgs)
-            preds = torch.argmax(logits, dim=-1)
+                if tta:
+                    logits_flip = model(torch.flip(imgs, dims=[3]))
+
+            if tta:
+                probs = 0.5 * (
+                    torch.softmax(logits.float(), dim=-1)
+                    + torch.softmax(logits_flip.float(), dim=-1)
+                )
+                preds = torch.argmax(probs, dim=-1)
+            else:
+                preds = torch.argmax(logits, dim=-1)
             all_preds.extend(preds.cpu().numpy())
             all_targets.extend(lbls.numpy())
 
@@ -630,6 +643,11 @@ def main():
         default="cross_domain_evaluation_report",
         help="Tên file báo cáo (không gồm đuôi .md/.json)",
     )
+    parser.add_argument(
+        "--tta",
+        action="store_true",
+        help="Bật Horizontal Flip Test-Time Augmentation (trung bình xác suất ảnh gốc + ảnh lật ngang)",
+    )
 
     args = parser.parse_args()
     os.makedirs(args.output_dir, exist_ok=True)
@@ -730,6 +748,7 @@ def main():
                 device=args.device,
                 fp16=args.fp16,
                 desc=key.upper(),
+                tta=args.tta,
             )
             eval_results[key] = res
             print(f"  🎯 Kết quả [{key.upper()}]: Accuracy = {res['accuracy']:.2f}% | Macro-F1 = {res['macro_f1']:.2f}%")
