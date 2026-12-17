@@ -263,9 +263,10 @@ class MultimodalEmotionDataset(Dataset):
         if self.preload_ram and len(image_paths) > 0:
             print(f"  ⚡ Đang nạp trước {len(image_paths):,} ảnh vào RAM (Preload RAM)...")
             self.cached_images = []
-            for p in image_paths:
+            for p in safe_tqdm(image_paths, desc="Preload RAM"):
                 try:
-                    img = Image.open(p).convert("RGB")
+                    with Image.open(p) as f:
+                        img = f.convert("RGB")
                 except Exception:
                     img = Image.new("RGB", (224, 224), (128, 128, 128))
                 self.cached_images.append(img)
@@ -464,6 +465,59 @@ def seed_worker(worker_id: int):
     random.seed(worker_seed)
 
 
+class ModelEMA:
+    """
+    Exponential Moving Average (EMA) chỉ cho các tham số trainable (nhẹ ~6-12 MB),
+    giúp làm mượt dao động trọng số và cải thiện khả năng tổng quát hóa trên Test Set.
+    """
+
+    def __init__(self, model: nn.Module, decay: float = 0.999):
+        self.decay = decay
+        self.num_updates = 0
+        self.shadow: Dict[str, torch.Tensor] = {
+            name: p.detach().clone().float()
+            for name, p in model.named_parameters()
+            if p.requires_grad
+        }
+        self.backup: Dict[str, torch.Tensor] = {}
+
+    @torch.no_grad()
+    def update(self, model: nn.Module):
+        self.num_updates += 1
+        d = min(self.decay, (1.0 + self.num_updates) / (10.0 + self.num_updates))
+        for name, p in model.named_parameters():
+            if p.requires_grad and name in self.shadow:
+                self.shadow[name].mul_(d).add_(p.detach().float(), alpha=1.0 - d)
+
+    def apply_shadow(self, model: nn.Module):
+        self.backup = {}
+        for name, p in model.named_parameters():
+            if p.requires_grad and name in self.shadow:
+                self.backup[name] = p.data.clone()
+                p.data.copy_(self.shadow[name].to(device=p.device, dtype=p.dtype))
+
+    def restore(self, model: nn.Module):
+        for name, p in model.named_parameters():
+            if name in self.backup:
+                p.data.copy_(self.backup[name])
+        self.backup = {}
+
+    def state_dict(self) -> Dict:
+        return {
+            "decay": self.decay,
+            "num_updates": self.num_updates,
+            "shadow": {k: v.cpu() for k, v in self.shadow.items()},
+        }
+
+    def load_state_dict(self, state: Dict):
+        self.decay = state.get("decay", self.decay)
+        self.num_updates = state.get("num_updates", 0)
+        loaded = state.get("shadow", {})
+        for k, v in loaded.items():
+            if k in self.shadow:
+                self.shadow[k] = v.to(device=self.shadow[k].device, dtype=torch.float32)
+
+
 def make_warmup_cosine_scheduler(
     optimizer: optim.Optimizer,
     total_steps: int,
@@ -629,16 +683,19 @@ def run_training(args):
         transform=get_val_transform(),
         preload_ram=preload_eval,
     )
-    test_ds = (
-        MultimodalEmotionDataset(
-            test_paths,
-            test_labels,
-            transform=get_val_transform(),
-            preload_ram=(preload and len(test_paths) <= MAX_PRELOAD_IMAGES),
+    if test_paths and test_paths == val_paths:
+        test_ds = val_ds
+    else:
+        test_ds = (
+            MultimodalEmotionDataset(
+                test_paths,
+                test_labels,
+                transform=get_val_transform(),
+                preload_ram=(preload and len(test_paths) <= MAX_PRELOAD_IMAGES),
+            )
+            if test_paths
+            else None
         )
-        if test_paths
-        else None
-    )
 
     val_loader = DataLoader(
         val_ds,
@@ -744,13 +801,29 @@ def run_training(args):
         ]
     )
 
-    warmup_steps = max(1, args.warmup_epochs)
-    scheduler = make_warmup_cosine_scheduler(
-        optimizer=optimizer,
-        total_steps=args.epochs,
-        warmup_steps=warmup_steps,
-        eta_min_ratio=0.02,
-    )
+    scheduler_type = getattr(args, "scheduler", "cosine")
+    if scheduler_type == "plateau":
+        scheduler = optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer, mode="max", factor=0.5, patience=4, min_lr=1e-6
+        )
+        print("  - LR Scheduler: ReduceLROnPlateau (mode=max trên Val F1, factor=0.5, patience=4)")
+    else:
+        warmup_steps = max(1, args.warmup_epochs)
+        scheduler = make_warmup_cosine_scheduler(
+            optimizer=optimizer,
+            total_steps=args.epochs,
+            warmup_steps=warmup_steps,
+            eta_min_ratio=0.02,
+        )
+        print(f"  - LR Scheduler: Warmup ({warmup_steps} ep) + Cosine Decay ({args.epochs} ep)")
+
+    use_ema = getattr(args, "use_ema", False)
+    ema = ModelEMA(model, decay=0.999) if use_ema else None
+    if ema is not None:
+        print("  - Model EMA: BẬT (decay=0.999)")
+    mixup_alpha = float(getattr(args, "mixup_alpha", 0.0))
+    if mixup_alpha > 0:
+        print(f"  - Mixup: BẬT (alpha={mixup_alpha}, prob=0.5)")
 
     # 5. Class Weights & Loss
     class_counts = np.bincount(train_labels, minlength=num_classes)
@@ -912,10 +985,16 @@ def run_training(args):
                             print("  ✅ Đã phục hồi LR Scheduler state.")
                         except Exception:
                             pass
-                    if "scaler" in ckpt and ckpt["scaler"] and scaler is not None:
+                    if ckpt.get("scaler") is not None and ckpt["scaler"] and scaler is not None:
                         try:
                             scaler.load_state_dict(ckpt["scaler"])
                             print("  ✅ Đã phục hồi GradScaler FP16 state.")
+                        except Exception:
+                            pass
+                    if ema is not None and ckpt.get("ema_state") is not None:
+                        try:
+                            ema.load_state_dict(ckpt["ema_state"])
+                            print("  ✅ Đã phục hồi Model EMA state.")
                         except Exception:
                             pass
 
@@ -979,6 +1058,7 @@ def run_training(args):
             "optimizer": optimizer.state_dict(),
             "scheduler": scheduler.state_dict() if scheduler else None,
             "scaler": scaler.state_dict() if scaler else None,
+            "ema_state": ema.state_dict() if ema is not None else None,
         }
 
     def _save_last_checkpoint(ckpt_obj: Dict):
@@ -1027,27 +1107,47 @@ def run_training(args):
             imgs, lbls = imgs.to(device, non_blocking=True), lbls.to(
                 device, non_blocking=True
             )
+            use_batch_mixup = (mixup_alpha > 0.0) and (np.random.rand() < 0.5) and (imgs.size(0) > 1)
+            if use_batch_mixup:
+                lam = float(np.random.beta(mixup_alpha, mixup_alpha))
+                perm = torch.randperm(imgs.size(0), device=device)
+                imgs = lam * imgs + (1.0 - lam) * imgs[perm]
+                lbls_b = lbls[perm]
+
+            def _compute_loss(out_logits, out_aux):
+                if use_batch_mixup:
+                    l_main = lam * criterion(out_logits, lbls) + (1.0 - lam) * criterion(out_logits, lbls_b)
+                    if out_aux is not None:
+                        l_aux = lam * criterion(out_aux, lbls) + (1.0 - lam) * criterion(out_aux, lbls_b)
+                        return l_main + 0.3 * l_aux
+                    return l_main
+                l_main = criterion(out_logits, lbls)
+                if out_aux is not None:
+                    return l_main + 0.3 * criterion(out_aux, lbls)
+                return l_main
+
             optimizer.zero_grad()
 
             if scaler is not None:
+                prev_scale = scaler.get_scale()
                 with torch.amp.autocast("cuda"):
                     logits, aux_logits = model(imgs, return_aux=True)
-                    loss = criterion(logits, lbls)
-                    if aux_logits is not None:
-                        loss = loss + 0.3 * criterion(aux_logits, lbls)
+                    loss = _compute_loss(logits, aux_logits)
                 scaler.scale(loss).backward()
                 scaler.unscale_(optimizer)
                 torch.nn.utils.clip_grad_norm_(all_trainable_params, max_norm=1.0)
                 scaler.step(optimizer)
                 scaler.update()
+                if ema is not None and scaler.get_scale() >= prev_scale:
+                    ema.update(model)
             else:
                 logits, aux_logits = model(imgs, return_aux=True)
-                loss = criterion(logits, lbls)
-                if aux_logits is not None:
-                    loss = loss + 0.3 * criterion(aux_logits, lbls)
+                loss = _compute_loss(logits, aux_logits)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(all_trainable_params, max_norm=1.0)
                 optimizer.step()
+                if ema is not None:
+                    ema.update(model)
 
             total_train_loss += loss.item()
             batches_run += 1
@@ -1059,10 +1159,11 @@ def run_training(args):
                 print(f"\n  💾 [Checkpoint giữa Epoch {epoch}] Đã lưu tại step {batch_idx + 1}/{len(epoch_train_loader)}")
 
         start_step = 0
-        scheduler.step()
         avg_train_loss = total_train_loss / max(1, batches_run)
 
-        # Đánh giá trên Validation
+        # Đánh giá trên Validation (nếu bật EMA thì dùng trọng số EMA để đánh giá)
+        if ema is not None:
+            ema.apply_shadow(model)
         model.eval()
         val_loss = 0.0
         val_preds, val_targets = [], []
@@ -1091,6 +1192,11 @@ def run_training(args):
         val_f1 = f1_score(val_targets, val_preds, average="macro")
         elapsed = time.time() - t0
 
+        if scheduler_type == "plateau":
+            scheduler.step(val_f1)
+        else:
+            scheduler.step()
+
         curr_lora_lr = optimizer.param_groups[0]["lr"]
         curr_head_lr = optimizer.param_groups[1]["lr"]
 
@@ -1107,29 +1213,25 @@ def run_training(args):
         history["val_acc"].append(val_acc)
         history["val_f1"].append(val_f1)
 
-        checkpoint_data = _build_ckpt(epoch, 0, val_f1, val_acc)
-
-        # Lưu lora_last.pth sau MỖI epoch vào thư mục weights tập trung và Drive nếu có
-        _save_last_checkpoint(checkpoint_data)
-
-        # Kiểm tra lưu checkpoint tốt nhất
+        # Kiểm tra lưu checkpoint tốt nhất (lưu trọng số đang đánh giá — tức EMA nếu bật)
         if val_f1 > best_val_f1:
             best_val_f1 = val_f1
             patience_counter = 0
-            checkpoint_data["best_val_f1"] = best_val_f1
-            checkpoint_data["patience_counter"] = patience_counter
+            best_ckpt_data = _build_ckpt(epoch, 0, val_f1, val_acc)
+            best_ckpt_data["best_val_f1"] = best_val_f1
+            best_ckpt_data["patience_counter"] = patience_counter
             print(
                 f"  ⭐ [KỶ LỤC MỚI] Đạt Best Val F1: {best_val_f1:.4f}! Đang lưu toàn bộ trọng số vào '{os.path.relpath(WEIGHTS_DIR, BACKEND_DIR)}/'..."
             )
 
             # 1. Lưu checkpoint lora_best.pth
             safe_torch_save(
-                checkpoint_data, os.path.join(args.save_dir, "lora_best.pth")
+                best_ckpt_data, os.path.join(args.save_dir, "lora_best.pth")
             )
             if not is_custom_save_dir:
-                safe_torch_save(checkpoint_data, os.path.join(WEIGHTS_DIR, "lora_best.pth"))
+                safe_torch_save(best_ckpt_data, os.path.join(WEIGHTS_DIR, "lora_best.pth"))
                 safe_torch_save(
-                    checkpoint_data, os.path.join(resume_root_dir, "lora_best.pth")
+                    best_ckpt_data, os.path.join(resume_root_dir, "lora_best.pth")
                 )
             if drive_sync_dir and os.path.exists(drive_sync_dir):
                 try:
@@ -1162,6 +1264,8 @@ def run_training(args):
                         model.facial_cross_attn.state_dict(),
                         os.path.join(target_dir, "facial_cross_attn_best.pth"),
                     )
+
+
 
             # Lưu trọng số Baseline EmotionMLP
             for target_dir in head_target_dirs:
@@ -1198,11 +1302,17 @@ def run_training(args):
             )
         else:
             patience_counter += 1
-            if args.patience > 0 and patience_counter >= args.patience:
-                print(
-                    f"\n🛑 Kích hoạt Early Stopping: Val F1 không cải thiện sau {args.patience} epochs."
-                )
-                break
+
+        # Khôi phục trọng số train gốc sau khi đánh giá EMA, rồi lưu lora_last.pth
+        if ema is not None:
+            ema.restore(model)
+        _save_last_checkpoint(_build_ckpt(epoch, 0, val_f1, val_acc))
+
+        if patience_counter > 0 and args.patience > 0 and patience_counter >= args.patience:
+            print(
+                f"\n🛑 Kích hoạt Early Stopping: Val F1 không cải thiện sau {args.patience} epochs."
+            )
+            break
 
     # 7. Đánh giá cuối cùng trên Test Set
     if test_loader:
@@ -1495,6 +1605,24 @@ def main():
         "--tta",
         action="store_true",
         help="Bật Horizontal Flip Test-Time Augmentation khi đánh giá cuối trên Test Set",
+    )
+    parser.add_argument(
+        "--scheduler",
+        type=str,
+        default="cosine",
+        choices=["cosine", "plateau"],
+        help="Bộ lập lịch LR: cosine (mặc định) hoặc plateau (ReduceLROnPlateau theo Val F1)",
+    )
+    parser.add_argument(
+        "--mixup_alpha",
+        type=float,
+        default=0.0,
+        help="Hệ số Mixup (0.0 = tắt, khuyến nghị 0.2 khi train dài để chống học vẹt)",
+    )
+    parser.add_argument(
+        "--use_ema",
+        action="store_true",
+        help="Bật Model EMA (decay=0.999) cho các tham số trainable",
     )
     args = parser.parse_args()
 
