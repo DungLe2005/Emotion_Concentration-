@@ -4,41 +4,61 @@ import torch.nn.functional as F
 from typing import Optional, Dict, Any, List
 
 
-def extract_clip_visual_and_patches(visual_encoder: nn.Module, images: torch.Tensor):
+def extract_clip_visual_and_patches(
+    visual_encoder: nn.Module,
+    images: torch.Tensor,
+    capture_layers: Optional[List[int]] = None,
+):
     """
-    Trích xuất đồng thời Global Visual Feature (512D) và 49 Spatial Patch Tokens (768D)
-    từ CLIP VisionTransformer (ViT-B/32) trong 1 forward pass duy nhất.
+    Trích xuất đồng thời Global Visual Feature (512D) và Spatial Patch Tokens (768D)
+    từ CLIP VisionTransformer trong 1 forward pass duy nhất.
 
     Args:
         visual_encoder: clip_model.visual (clip.model.VisionTransformer)
         images: Tensor ảnh [B, 3, 224, 224]
+        capture_layers: Nếu truyền danh sách tầng (VD: [7, 9, 11]), trả về thêm
+            patch_tokens đa tầng shape [B, L, N_patches, 768] đã qua ln_post;
+            nếu None (mặc định), trả về patch_tokens tầng cuối [B, N_patches, 768].
 
     Returns:
         global_feature: Tensor [B, 512] đã qua ln_post và projection
-        patch_tokens: Tensor [B, 49, 768] đặc trưng không gian của 49 patches đã qua ln_post
+        patch_tokens:   Tensor [B, N_patches, 768] hoặc [B, L, N_patches, 768]
     """
     v = visual_encoder
     x = images.type(v.conv1.weight.dtype)
 
-    # 1. Patch embedding qua Conv2d (stride 32x32)
-    x = v.conv1(x)  # [B, width, 7, 7]
-    x = x.reshape(x.shape[0], x.shape[1], -1)  # [B, width, 49]
-    x = x.permute(0, 2, 1)  # [B, 49, width]
+    # 1. Patch embedding qua Conv2d
+    x = v.conv1(x)  # [B, width, G, G]
+    x = x.reshape(x.shape[0], x.shape[1], -1)  # [B, width, N_patches]
+    x = x.permute(0, 2, 1)  # [B, N_patches, width]
 
     # 2. Thêm CLS token
     cls_token = v.class_embedding.to(x.dtype) + torch.zeros(
         x.shape[0], 1, x.shape[-1], dtype=x.dtype, device=x.device
     )
-    x = torch.cat([cls_token, x], dim=1)  # [B, 50, width]
+    x = torch.cat([cls_token, x], dim=1)  # [B, 1 + N_patches, width]
 
     # 3. Positional embedding & ln_pre
     x = x + v.positional_embedding.to(x.dtype)
     x = v.ln_pre(x)
 
-    # 4. ViT Transformer Blocks
-    x = x.permute(1, 0, 2)  # [50, B, width]
-    x = v.transformer(x)
-    x = x.permute(1, 0, 2)  # [B, 50, width]
+    # 4. ViT Transformer Blocks (chạy tuần tự từng block để giữ thông tin đa tầng không tốn thêm FLOPs)
+    x = x.permute(1, 0, 2)  # [1 + N_patches, B, width]
+    if capture_layers:
+        capture_set = set(capture_layers)
+        captured = {}
+        for idx, block in enumerate(v.transformer.resblocks):
+            x = block(x)
+            if idx in capture_set:
+                # Chuyển tạm sang [B, N_patches, width] và qua ln_post
+                captured[idx] = v.ln_post(x[1:, :, :].permute(1, 0, 2)).float()
+        x = x.permute(1, 0, 2)
+        ordered = [captured[i] for i in capture_layers if i in captured]
+        patch_tokens = torch.stack(ordered, dim=1) if ordered else v.ln_post(x[:, 1:, :]).float()
+    else:
+        x = v.transformer(x)
+        x = x.permute(1, 0, 2)  # [B, 1 + N_patches, width]
+        patch_tokens = v.ln_post(x[:, 1:, :]).float()
 
     # 5. Global CLS vector (512D)
     cls_out = v.ln_post(x[:, 0, :])
@@ -47,10 +67,7 @@ def extract_clip_visual_and_patches(visual_encoder: nn.Module, images: torch.Ten
     else:
         global_feature = cls_out
 
-    # 6. Spatial Patch Tokens (49 tokens, width=768)
-    patch_tokens = v.ln_post(x[:, 1:, :])
-
-    return global_feature.float(), patch_tokens.float()
+    return global_feature.float(), patch_tokens
 
 
 class FacialDecoderLayer(nn.Module):

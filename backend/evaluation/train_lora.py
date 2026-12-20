@@ -314,6 +314,7 @@ class MultimodalLoRAModel(nn.Module):
         fca_variant: str = "base",
         prompt_file: Optional[str] = None,
         use_coop: bool = False,
+        upgrade_patches: bool = False,
     ):
         super().__init__()
         self.clip = clip_model
@@ -321,7 +322,21 @@ class MultimodalLoRAModel(nn.Module):
         self.num_classes = len(self.emotions)
         self.fca_variant = fca_variant.lower()
         self.use_coop = use_coop
+        self.upgrade_patches = upgrade_patches
+        self.capture_layers = [7, 9, 11] if upgrade_patches else None
         self.facial_out_dim = 0 if self.fca_variant == "none" else facial_out_dim
+
+        # Nâng cấp Patch Tokens: trọng số hợp nhất đa tầng [7, 9, 11] + Logit Fusion có nhiệt độ học được
+        if self.upgrade_patches:
+            self.patch_layer_weights = nn.Parameter(torch.tensor([0.25, 0.35, 0.40], dtype=torch.float32))
+            self.logit_scale = nn.Parameter(torch.tensor(math.log(15.0), dtype=torch.float32))
+            self.clip_logit_weight = nn.Parameter(torch.tensor(0.15, dtype=torch.float32))
+            self.local_logit_weight = nn.Parameter(torch.tensor(0.15, dtype=torch.float32))
+        else:
+            self.patch_layer_weights = None
+            self.logit_scale = None
+            self.clip_logit_weight = None
+            self.local_logit_weight = None
 
         # Tiêm LoRA vào nhánh Visual của CLIP
         self.lora_info = apply_lora_to_clip_visual(
@@ -392,10 +407,14 @@ class MultimodalLoRAModel(nn.Module):
         self.head = EmotionMLP(input_dim=total_dim, num_classes=self.num_classes)
 
     def forward(self, images: torch.Tensor, return_aux: bool = False):
-        # 1. Trích xuất đồng thời global visual (512D) và spatial patch tokens (49/196, 768D)
+        # 1. Trích xuất đồng thời global visual (512D) và spatial patch tokens (đơn tầng hoặc đa tầng [7, 9, 11])
         img_feats, patch_tokens = extract_clip_visual_and_patches(
-            self.clip.visual, images
+            self.clip.visual, images, capture_layers=self.capture_layers
         )
+        if self.upgrade_patches and patch_tokens.dim() == 4:
+            # Hợp nhất có trọng số 3 tầng [B, 3, N, 768] -> [B, N, 768]
+            lw = F.softmax(self.patch_layer_weights, dim=0).view(1, -1, 1, 1)
+            patch_tokens = torch.sum(patch_tokens * lw, dim=1)
         img_norm = img_feats / (img_feats.norm(dim=-1, keepdim=True) + 1e-5)
 
         # 2. Chiếu tuyến tính nhánh Visual (512D)
@@ -434,8 +453,13 @@ class MultimodalLoRAModel(nn.Module):
         else:
             combined = torch.cat([h_vis, prompt_sims], dim=1)
 
-        # 5. Dự đoán logits qua Baseline EmotionMLP
+        # 5. Dự đoán logits qua Baseline EmotionMLP (+ Logit Fusion nếu bật --upgrade_patches)
         logits = self.head(combined)
+        if self.upgrade_patches:
+            clip_scale = self.logit_scale.exp().clamp(max=100.0)
+            logits = logits + self.clip_logit_weight * (clip_scale * prompt_sims)
+            if aux_logits is not None:
+                logits = logits + self.local_logit_weight * aux_logits
         if return_aux:
             return logits, aux_logits
         return logits
@@ -752,11 +776,15 @@ def run_training(args):
         fca_variant=getattr(args, "fca_variant", "base"),
         prompt_file=getattr(args, "prompt_file", None),
         use_coop=getattr(args, "use_coop", False),
+        upgrade_patches=getattr(args, "upgrade_patches", False),
     ).to(device)
 
     print(f"  - Các Blocks đã tiêm LoRA: {model.lora_info['target_blocks']}")
     print(f"  - Tổng số tham số LoRA: {model.lora_info['total_lora_params']:,}")
-    print(f"  - Biến thể FCA: {model.fca_variant} (out_dim={model.facial_out_dim}) | CoOp Prompt: {model.use_coop}")
+    print(
+        f"  - Biến thể FCA: {model.fca_variant} (out_dim={model.facial_out_dim}) | "
+        f"CoOp: {model.use_coop} | Upgrade Patches: {model.upgrade_patches}"
+    )
 
     # Đếm số tham số trainable
     lora_params = get_lora_parameters(model.clip)
@@ -765,6 +793,13 @@ def run_training(args):
         adapter_params += list(model.facial_cross_attn.parameters())
     if model.prompt_learner is not None:
         adapter_params += list(model.prompt_learner.parameters())
+    if model.upgrade_patches:
+        adapter_params += [
+            model.patch_layer_weights,
+            model.logit_scale,
+            model.clip_logit_weight,
+            model.local_logit_weight,
+        ]
     all_trainable_params = lora_params + adapter_params
     num_trainable_params = sum(p.numel() for p in all_trainable_params)
     total_params = sum(p.numel() for p in model.parameters())
@@ -965,6 +1000,15 @@ def run_training(args):
                             print("  ✅ Đã phục hồi CoOpPromptLearner.")
                         except Exception as e:
                             print(f"  ⚠️ Không thể nạp CoOpPromptLearner ({e})")
+                    if model.upgrade_patches and ckpt.get("patch_fuse_state"):
+                        try:
+                            pfs = ckpt["patch_fuse_state"]
+                            for k in ("patch_layer_weights", "logit_scale", "clip_logit_weight", "local_logit_weight"):
+                                if k in pfs and getattr(model, k, None) is not None:
+                                    getattr(model, k).data.copy_(pfs[k].to(device))
+                            print("  ✅ Đã phục hồi Patch Fusion & Logit Scale weights.")
+                        except Exception as e:
+                            print(f"  ⚠️ Không thể nạp patch_fuse_state ({e})")
                     if "head" in ckpt:
                         try:
                             model.head.load_state_dict(ckpt["head"])
@@ -1053,6 +1097,17 @@ def run_training(args):
             "facial_cross_attn": model.facial_cross_attn.state_dict() if model.facial_cross_attn is not None else None,
             "fca_variant": model.fca_variant,
             "use_coop": model.use_coop,
+            "upgrade_patches": model.upgrade_patches,
+            "patch_fuse_state": (
+                {
+                    "patch_layer_weights": model.patch_layer_weights.detach().cpu(),
+                    "logit_scale": model.logit_scale.detach().cpu(),
+                    "clip_logit_weight": model.clip_logit_weight.detach().cpu(),
+                    "local_logit_weight": model.local_logit_weight.detach().cpu(),
+                }
+                if model.upgrade_patches
+                else None
+            ),
             "prompt_learner": model.prompt_learner.state_dict() if model.prompt_learner is not None else None,
             "head": model.head.state_dict(),
             "optimizer": optimizer.state_dict(),
@@ -1340,6 +1395,11 @@ def run_training(args):
                     model.prompt_learner.load_state_dict(ckpt["prompt_learner"])
                 except Exception:
                     pass
+            if model.upgrade_patches and ckpt.get("patch_fuse_state"):
+                pfs = ckpt["patch_fuse_state"]
+                for k in ("patch_layer_weights", "logit_scale", "clip_logit_weight", "local_logit_weight"):
+                    if k in pfs and getattr(model, k, None) is not None:
+                        getattr(model, k).data.copy_(pfs[k].to(device))
             if "head" in ckpt:
                 try:
                     model.head.load_state_dict(ckpt["head"])
@@ -1623,6 +1683,11 @@ def main():
         "--use_ema",
         action="store_true",
         help="Bật Model EMA (decay=0.999) cho các tham số trainable",
+    )
+    parser.add_argument(
+        "--upgrade_patches",
+        action="store_true",
+        help="Nâng cấp Patch Tokens đa tầng [7,9,11] + Logit Fusion với logit_scale học được",
     )
     args = parser.parse_args()
 

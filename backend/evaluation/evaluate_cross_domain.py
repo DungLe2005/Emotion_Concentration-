@@ -332,6 +332,7 @@ def load_model_for_eval(
     emotions = STANDARD_EMOTIONS
     fca_variant = "base"
     use_coop = False
+    upgrade_patches = False
     if target_ckpt and os.path.exists(target_ckpt):
         print(f"👉 Đọc metadata checkpoint từ: {target_ckpt}")
         try:
@@ -351,6 +352,7 @@ def load_model_for_eval(
             elif "in_proj.0.weight" in ckpt.get("facial_cross_attn", {}):
                 fca_variant = "lightweight"
             use_coop = bool(ckpt.get("use_coop", False))
+            upgrade_patches = bool(ckpt.get("upgrade_patches", False))
         except Exception as e:
             print(f"⚠️ Lỗi đọc trước checkpoint ({e})")
 
@@ -365,9 +367,16 @@ def load_model_for_eval(
         emotions=emotions,
         fca_variant=fca_variant,
         use_coop=use_coop,
+        upgrade_patches=upgrade_patches,
     ).to(device_obj)
 
-    ckpt_meta = {"num_classes": len(emotions), "emotions": emotions, "fca_variant": fca_variant, "use_coop": use_coop}
+    ckpt_meta = {
+        "num_classes": len(emotions),
+        "emotions": emotions,
+        "fca_variant": fca_variant,
+        "use_coop": use_coop,
+        "upgrade_patches": upgrade_patches,
+    }
     if ckpt is not None:
         try:
             if "lora_state_dict" in ckpt:
@@ -378,6 +387,11 @@ def load_model_for_eval(
                 model.facial_cross_attn.load_state_dict(ckpt["facial_cross_attn"])
             if ckpt.get("prompt_learner") is not None and model.prompt_learner is not None:
                 model.prompt_learner.load_state_dict(ckpt["prompt_learner"])
+            if model.upgrade_patches and ckpt.get("patch_fuse_state"):
+                pfs = ckpt["patch_fuse_state"]
+                for k in ("patch_layer_weights", "logit_scale", "clip_logit_weight", "local_logit_weight"):
+                    if k in pfs and getattr(model, k, None) is not None:
+                        getattr(model, k).data.copy_(pfs[k].to(device_obj))
             if "head" in ckpt:
                 model.head.load_state_dict(ckpt["head"])
             ckpt_meta.update({
